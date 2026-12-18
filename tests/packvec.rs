@@ -499,6 +499,40 @@ mod packvec_heap_tests {
     );
     assert_eq!(zero.read_u16_be(), 0x1234);
     assert_eq!(zero.buffer(), &[0x56, 0x78, 0x9A, 0xBC]);
+
+    // Boundary splits (at == 0 and at == len) do not allocate spare capacity.
+    let mut spare = BytesMut::with_capacity(1024);
+    spare.extend_from_slice(&[1, 2, 3, 4]);
+    let empty_tail = Chunk::split_off(&mut spare, 4);
+    assert!(empty_tail.is_empty());
+    assert_eq!(empty_tail.capacity(), BytesMut::INLINE_CAPACITY);
+    assert_eq!(spare.buffer(), &[1, 2, 3, 4]);
+
+    let empty_head = Chunk::split_to(&mut spare, 0);
+    assert!(empty_head.is_empty());
+    assert_eq!(empty_head.capacity(), BytesMut::INLINE_CAPACITY);
+    assert_eq!(spare.buffer(), &[1, 2, 3, 4]);
+
+    let moved_all = Chunk::split_off(&mut spare, 0);
+    assert!(spare.is_empty());
+    assert_eq!(moved_all.buffer(), &[1, 2, 3, 4]);
+
+    let mut moved_back = moved_all;
+    let moved_all_to = Chunk::split_to(&mut moved_back, 4);
+    assert!(moved_back.is_empty());
+    assert_eq!(moved_all_to.buffer(), &[1, 2, 3, 4]);
+
+    // Repeated 1-byte `split_to` retaining every prefix preserves all bytes.
+    let mut repeated = BytesMut::with_capacity(1024);
+    let expected: std::vec::Vec<u8> = (0..1024).map(|i| (i & 0xFF) as u8).collect();
+    repeated.extend_from_slice(&expected);
+    let mut prefixes = std::vec::Vec::with_capacity(1024);
+    for _ in 0..1024 {
+      prefixes.push(Chunk::split_to(&mut repeated, 1));
+    }
+    assert!(repeated.is_empty());
+    let collected: std::vec::Vec<u8> = prefixes.iter().map(|p| p.buffer()[0]).collect();
+    assert_eq!(collected, expected);
   }
 
   #[test]

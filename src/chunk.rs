@@ -3374,6 +3374,69 @@ const _: () = {
   }
 };
 
+#[cfg(feature = "packvec_0_1")]
+#[inline]
+fn packvec_copy_vec_mut<S: packvec_0_1::InlineSize>(sub: &[u8]) -> packvec_0_1::VecMut<u8, S> {
+  if let Some(inline) = packvec_0_1::VecMut::try_from_slice(sub) {
+    return inline;
+  }
+  let mut out = packvec_0_1::VecMut::try_from_slice(&[]).expect("empty slice fits every budget");
+  out.extend_from_slice(sub);
+  out
+}
+
+// Detects whether packvec was built with shared heap ownership (`packvec_atomic`), without
+// allocating or depending on packvec's private cfg. Without shared ownership,
+// `try_copy_to_bytes` rejects `Bytes::INLINE_CAPACITY + 1` with `Capacity`; with shared
+// ownership, `copy_bytes` rejects the empty chunk with `NotEnoughBytes` before allocating.
+#[cfg(all(feature = "packvec_0_1", any(feature = "std", feature = "alloc")))]
+#[inline]
+fn packvec_has_shared_ownership() -> bool {
+  struct SharedProbe;
+
+  impl packvec_0_1::Buf for SharedProbe {
+    #[inline]
+    fn remaining(&self) -> usize {
+      packvec_0_1::Bytes::INLINE_CAPACITY + 1
+    }
+
+    #[inline]
+    fn chunk(&self) -> &[u8] {
+      &[]
+    }
+
+    #[inline]
+    fn advance(&mut self, _cnt: usize) {}
+  }
+
+  !matches!(
+    packvec_0_1::Buf::try_copy_to_bytes(&mut SharedProbe, packvec_0_1::Bytes::INLINE_CAPACITY + 1),
+    Err(packvec_0_1::TryCopyToBytesError::Capacity(_))
+  )
+}
+
+#[cfg(all(feature = "packvec_0_1", any(feature = "std", feature = "alloc")))]
+#[inline]
+fn packvec_split_off_copying<S: packvec_0_1::InlineSize>(
+  buf: &mut packvec_0_1::VecMut<u8, S>,
+  at: usize,
+) -> packvec_0_1::VecMut<u8, S> {
+  let tail = packvec_copy_vec_mut(&packvec_0_1::VecMut::as_slice(buf)[at..]);
+  packvec_0_1::VecMut::truncate(buf, at);
+  tail
+}
+
+#[cfg(all(feature = "packvec_0_1", any(feature = "std", feature = "alloc")))]
+#[inline]
+fn packvec_split_to_copying<S: packvec_0_1::InlineSize>(
+  buf: &mut packvec_0_1::VecMut<u8, S>,
+  at: usize,
+) -> packvec_0_1::VecMut<u8, S> {
+  let head = packvec_copy_vec_mut(&packvec_0_1::VecMut::as_slice(buf)[..at]);
+  packvec_0_1::VecMut::advance(buf, at);
+  head
+}
+
 // packvec 0.1: `Vec<u8, S>` (including `Bytes` / `BytesN`) and `VecMut<u8, S>` (including
 // `BytesMut` / `BytesMutN`) are available across core, alloc, and std tiers; `LocalVec<u8, S>`
 // is available under `alloc` or `std`. Fixed-width reads route through `packvec_0_1::Buf` and its
@@ -3579,25 +3642,48 @@ const _: () = {
     fn segment(&self, range: impl RangeBounds<usize>) -> Self {
       let slice = VecMut::as_slice(self);
       let sub = <&[u8] as Chunk>::segment(&slice, range);
-      if let Some(inline) = VecMut::try_from_slice(sub) {
-        return inline;
-      }
-      let mut out = VecMut::try_from_slice(&[]).expect("empty slice fits every budget");
-      out.extend_from_slice(sub);
-      out
+      packvec_copy_vec_mut(sub)
     }
 
     // packvec's `VecMut::split_off` panics only at `at > capacity`; the buffo contract is
-    // `at > len`. The pre-check restores that contract.
+    // `at > len`. Empty and full splits short-circuit without allocating; when shared heap
+    // ownership is unavailable, copying only the initialized suffix and truncating avoids
+    // allocating spare capacity or quadratic retention.
     #[inline]
     fn split_off(&mut self, at: usize) -> Self {
-      check_out_of_bounds("split_off", at, VecMut::len(self));
+      let len = VecMut::len(self);
+      check_out_of_bounds("split_off", at, len);
+      if at == len {
+        return <Self as EmptyChunk>::empty();
+      }
+      if at == 0 {
+        return core::mem::replace(self, <Self as EmptyChunk>::empty());
+      }
+      #[cfg(any(feature = "std", feature = "alloc"))]
+      if !packvec_has_shared_ownership() {
+        return packvec_split_off_copying(self, at);
+      }
       VecMut::split_off(self, at)
     }
 
-    // packvec's `VecMut::split_to` already panics at `at > len`.
+    // Empty and full splits short-circuit without allocating. When shared heap ownership is
+    // unavailable, packvec's `VecMut::split_to` copies the full suffix and returns the original
+    // allocation as the prefix; copying only the requested prefix and advancing keeps repeated
+    // splits linear in both time and retained memory.
     #[inline]
     fn split_to(&mut self, at: usize) -> Self {
+      let len = VecMut::len(self);
+      check_out_of_bounds("split_to", at, len);
+      if at == 0 {
+        return <Self as EmptyChunk>::empty();
+      }
+      if at == len {
+        return core::mem::replace(self, <Self as EmptyChunk>::empty());
+      }
+      #[cfg(any(feature = "std", feature = "alloc"))]
+      if !packvec_has_shared_ownership() {
+        return packvec_split_to_copying(self, at);
+      }
       VecMut::split_to(self, at)
     }
 
@@ -4596,6 +4682,63 @@ mod tests {
 
     let mut local = LocalVec::from_rc(Rc::from(&[1u8, 2, 3][..]));
     let _ = Chunk::split_off(&mut local, 4);
+  }
+
+  #[cfg(all(feature = "packvec_0_1", any(feature = "std", feature = "alloc")))]
+  #[test]
+  fn packvec_vec_mut_copying_splits_avoid_spare_capacity_and_quadratic_retention() {
+    use packvec_0_1::{typenum::U0, BytesMut, VecMut};
+    use std::vec;
+
+    // `split_off` copies only the initialized suffix (never spare capacity).
+    let mut buf = BytesMut::with_capacity(1024);
+    buf.extend_from_slice(&[0xAAu8; 100]);
+    let short_tail = packvec_split_off_copying(&mut buf, 90);
+    assert_eq!(short_tail.as_slice(), &[0xAAu8; 10]);
+    assert_eq!(short_tail.capacity(), BytesMut::INLINE_CAPACITY);
+    assert_eq!(buf.len(), 90);
+
+    let long_tail = packvec_split_off_copying(&mut buf, 10);
+    assert_eq!(long_tail.as_slice(), &[0xAAu8; 80]);
+    assert_eq!(long_tail.capacity(), 80);
+    assert_eq!(buf.as_slice(), &[0xAAu8; 10]);
+
+    // Repeated 1-byte `split_to` keeps each prefix inline (0 heap bytes retained per prefix).
+    let expected: std::vec::Vec<u8> = (0..1024).map(|i| (i & 0xFF) as u8).collect();
+    let mut repeated = BytesMut::with_capacity(1024);
+    repeated.extend_from_slice(&expected);
+    let mut prefixes = vec![];
+    for _ in 0..1023 {
+      let head = packvec_split_to_copying(&mut repeated, 1);
+      assert_eq!(head.capacity(), BytesMut::INLINE_CAPACITY);
+      prefixes.push(head);
+    }
+    prefixes.push(Chunk::split_to(&mut repeated, 1));
+    assert!(repeated.is_empty());
+    let collected: std::vec::Vec<u8> = prefixes.iter().map(|p| p.buffer()[0]).collect();
+    assert_eq!(collected, expected);
+
+    // Zero-budget `VecMut<u8, U0>` allocates only the split slice's exact length.
+    let mut zero = VecMut::<u8, U0>::with_capacity(1024);
+    zero.extend_from_slice(&[1, 2, 3, 4, 5, 6]);
+    let head = packvec_split_to_copying(&mut zero, 2);
+    assert_eq!(head.as_slice(), &[1, 2]);
+    assert_eq!(head.capacity(), 2);
+    let tail = packvec_split_off_copying(&mut zero, 1);
+    assert_eq!(tail.as_slice(), &[4, 5, 6]);
+    assert_eq!(tail.capacity(), 3);
+    assert_eq!(zero.as_slice(), &[3]);
+
+    // Boundary splits (`at == 0` and `at == len`) short-circuit without allocating spare space.
+    let mut spare = BytesMut::with_capacity(1024);
+    spare.extend_from_slice(&[1, 2, 3, 4]);
+    let orig_ptr = spare.as_ptr();
+    let empty_tail = Chunk::split_off(&mut spare, 4);
+    assert!(empty_tail.is_empty());
+    assert_eq!(empty_tail.capacity(), BytesMut::INLINE_CAPACITY);
+    let moved = Chunk::split_off(&mut spare, 0);
+    assert!(spare.is_empty());
+    assert!(core::ptr::eq(moved.as_ptr(), orig_ptr));
   }
 
   #[cfg(all(feature = "packvec_0_1", any(feature = "std", feature = "alloc")))]
