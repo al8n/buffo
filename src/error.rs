@@ -760,16 +760,18 @@ impl From<DecodeVarintAtError> for std::io::Error {
   }
 }
 
-// Normalizes a `(requested, available)` pair taken from a bytes-compatible `TryGetError` or
-// smol-bytes 0.2's core `TryGetError` so that it always satisfies the `requested >= 1` and
-// `requested > available` invariants of these error types. These source error types expose
-// public `requested`/`available` fields, so any pair (including `requested == 0` or
-// `requested <= available`) is constructible; degenerate pairs are normalized here rather than
-// panicked on, while valid non-degenerate inputs are preserved verbatim.
+// Normalizes a `(requested, available)` pair taken from a bytes-compatible `TryGetError`,
+// smol-bytes 0.2's core `TryGetError`, or packvec 0.1's `TryGetError` so that it always
+// satisfies the `requested >= 1` and `requested > available` invariants of these error types.
+// These source error types expose public `requested`/`available` fields, so any pair (including
+// `requested == 0` or `requested <= available`) is constructible; degenerate pairs are
+// normalized here rather than panicked on, while valid non-degenerate inputs are preserved
+// verbatim.
 #[cfg(any(
   feature = "bytes_1",
   all(feature = "smol_bytes_01", any(feature = "std", feature = "alloc")),
-  feature = "smol_bytes_02"
+  feature = "smol_bytes_02",
+  feature = "packvec_0_1"
 ))]
 #[inline]
 fn normalize(requested: usize, available: usize) -> (NonZeroUsize, usize) {
@@ -840,6 +842,28 @@ const _: () = {
     }
   }
 
+  impl From<TryGetError> for TryReadError {
+    fn from(e: TryGetError) -> Self {
+      let (requested, available) = normalize(e.requested, e.available);
+      TryReadError::new(requested, available)
+    }
+  }
+};
+
+// packvec 0.1 has a distinct crate-owned `TryGetError` across core, alloc, and std tiers.
+#[cfg(feature = "packvec_0_1")]
+const _: () = {
+  use packvec_0_1::TryGetError;
+
+  #[cfg_attr(docsrs, doc(cfg(feature = "packvec_0_1")))]
+  impl From<TryGetError> for TryAdvanceError {
+    fn from(e: TryGetError) -> Self {
+      let (requested, available) = normalize(e.requested, e.available);
+      TryAdvanceError::new(requested, available)
+    }
+  }
+
+  #[cfg_attr(docsrs, doc(cfg(feature = "packvec_0_1")))]
   impl From<TryGetError> for TryReadError {
     fn from(e: TryGetError) -> Self {
       let (requested, available) = normalize(e.requested, e.available);
@@ -1054,6 +1078,38 @@ mod tests {
         }
         .into();
         let read: TryReadError = BufTryGetError {
+          requested,
+          available,
+        }
+        .into();
+
+        assert!(advance.requested().get() > advance.available());
+        assert!(read.requested().get() > read.available());
+
+        if requested >= 1 && requested > available {
+          assert_eq!(advance.requested().get(), requested);
+          assert_eq!(advance.available(), available);
+          assert_eq!(read.requested().get(), requested);
+          assert_eq!(read.available(), available);
+        }
+      }
+    }
+  }
+
+  #[cfg(feature = "packvec_0_1")]
+  #[test]
+  fn packvec_0_1_try_get_error_conversions_are_total() {
+    use packvec_0_1::TryGetError;
+
+    let vals = [0usize, 1, 5, usize::MAX];
+    for &requested in &vals {
+      for &available in &vals {
+        let advance: TryAdvanceError = TryGetError {
+          requested,
+          available,
+        }
+        .into();
+        let read: TryReadError = TryGetError {
           requested,
           available,
         }

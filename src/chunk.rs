@@ -1834,6 +1834,50 @@ pub trait Chunk {
   fn to_smol_bytes_mut_02(&self) -> ::smol_bytes_02::BytesMut {
     ::smol_bytes_02::BytesMut::from(self.to_smol_bytes_02())
   }
+
+  /// Converts the read buffer to a packvec 0.1 [`Bytes`](::packvec_0_1::Bytes) instance.
+  ///
+  /// Creates a new `Bytes` instance containing a copy of all available bytes in the buffer.
+  /// Implementations backed by `packvec` share static and heap storage without copying.
+  /// The original buffer remains unchanged.
+  ///
+  /// # Panics
+  ///
+  /// On targets without shared ownership (lacking pointer-width atomics and without
+  /// `packvec/extra-platforms`), panics if the remaining bytes exceed `Bytes::INLINE_CAPACITY`.
+  ///
+  /// # UTF-8 holders
+  ///
+  /// buffo intentionally does not implement [`Chunk`]/[`ChunkMut`](crate::ChunkMut) for
+  /// packvec's `Utf8*` types, because arbitrary byte-level cursor movement can split a
+  /// multi-byte UTF-8 character and violate their UTF-8 invariant. Reach the underlying byte
+  /// handle via `as_inner()` / `into_bytes()` and re-enter through packvec's fallible
+  /// constructors.
+  #[cfg(all(feature = "packvec_0_1", any(feature = "std", feature = "alloc")))]
+  #[cfg_attr(
+    docsrs,
+    doc(cfg(all(feature = "packvec_0_1", any(feature = "std", feature = "alloc"))))
+  )]
+  fn to_packvec(&self) -> ::packvec_0_1::Bytes {
+    ::packvec_0_1::Bytes::copy_from_slice(self.buffer())
+  }
+
+  /// Converts the read buffer to a packvec 0.1 [`BytesMut`](::packvec_0_1::BytesMut) instance.
+  ///
+  /// Creates a new `BytesMut` instance containing a copy of all available bytes in the buffer.
+  /// The original buffer remains unchanged.
+  #[cfg(all(feature = "packvec_0_1", any(feature = "std", feature = "alloc")))]
+  #[cfg_attr(
+    docsrs,
+    doc(cfg(all(feature = "packvec_0_1", any(feature = "std", feature = "alloc"))))
+  )]
+  #[allow(
+    clippy::wrong_self_convention,
+    reason = "converts a borrowed Chunk into a new owned mutable buffer, matching to_bytes_mut"
+  )]
+  fn to_packvec_mut(&self) -> ::packvec_0_1::BytesMut {
+    ::packvec_0_1::BytesMut::from(self.buffer())
+  }
 }
 
 /// Extension trait for `Chunk` that provides additional methods
@@ -3330,6 +3374,454 @@ const _: () = {
   }
 };
 
+#[cfg(feature = "packvec_0_1")]
+#[inline]
+fn packvec_copy_vec_mut<S: packvec_0_1::InlineSize>(sub: &[u8]) -> packvec_0_1::VecMut<u8, S> {
+  if let Some(inline) = packvec_0_1::VecMut::try_from_slice(sub) {
+    return inline;
+  }
+  let mut out = packvec_0_1::VecMut::try_from_slice(&[]).expect("empty slice fits every budget");
+  out.extend_from_slice(sub);
+  out
+}
+
+// Detects whether packvec was built with shared heap ownership (`packvec_atomic`), without
+// allocating or depending on packvec's private cfg. Compiled whenever `packvec_0_1` is enabled
+// (not only under `buffo`'s own `alloc`/`std` features) so Cargo feature unification enabling
+// `packvec/alloc` downstream never bypasses the non-atomic split fallback. Without shared
+// ownership, `try_copy_to_bytes` rejects `Bytes::INLINE_CAPACITY + 1` with `Capacity`; with
+// shared ownership, `copy_bytes` rejects the empty chunk with `NotEnoughBytes` before allocating.
+#[cfg(feature = "packvec_0_1")]
+#[inline]
+fn packvec_has_shared_ownership() -> bool {
+  struct SharedProbe;
+
+  impl packvec_0_1::Buf for SharedProbe {
+    #[inline]
+    fn remaining(&self) -> usize {
+      packvec_0_1::Bytes::INLINE_CAPACITY + 1
+    }
+
+    #[inline]
+    fn chunk(&self) -> &[u8] {
+      &[]
+    }
+
+    #[inline]
+    fn advance(&mut self, _cnt: usize) {}
+  }
+
+  !matches!(
+    packvec_0_1::Buf::try_copy_to_bytes(&mut SharedProbe, packvec_0_1::Bytes::INLINE_CAPACITY + 1),
+    Err(packvec_0_1::TryCopyToBytesError::Capacity(_))
+  )
+}
+
+// Splits `buf` at `0 < at < len` without shared ownership by copying only the smaller initialized
+// side and retaining the original allocation on the larger side, bounding repeated splits in
+// either direction (including when continuing with the returned half and retaining small pieces).
+#[cfg(feature = "packvec_0_1")]
+#[inline]
+fn packvec_split_off_copying<S: packvec_0_1::InlineSize>(
+  buf: &mut packvec_0_1::VecMut<u8, S>,
+  at: usize,
+) -> packvec_0_1::VecMut<u8, S> {
+  let len = packvec_0_1::VecMut::len(buf);
+  if at <= len - at {
+    let head = packvec_copy_vec_mut(&packvec_0_1::VecMut::as_slice(buf)[..at]);
+    packvec_0_1::VecMut::advance(buf, at);
+    core::mem::replace(buf, head)
+  } else {
+    let tail = packvec_copy_vec_mut(&packvec_0_1::VecMut::as_slice(buf)[at..]);
+    packvec_0_1::VecMut::truncate(buf, at);
+    tail
+  }
+}
+
+#[cfg(feature = "packvec_0_1")]
+#[inline]
+fn packvec_split_to_copying<S: packvec_0_1::InlineSize>(
+  buf: &mut packvec_0_1::VecMut<u8, S>,
+  at: usize,
+) -> packvec_0_1::VecMut<u8, S> {
+  let len = packvec_0_1::VecMut::len(buf);
+  if at <= len - at {
+    let head = packvec_copy_vec_mut(&packvec_0_1::VecMut::as_slice(buf)[..at]);
+    packvec_0_1::VecMut::advance(buf, at);
+    head
+  } else {
+    let tail = packvec_copy_vec_mut(&packvec_0_1::VecMut::as_slice(buf)[at..]);
+    packvec_0_1::VecMut::truncate(buf, at);
+    core::mem::replace(buf, tail)
+  }
+}
+
+// packvec 0.1: `Vec<u8, S>` (including `Bytes` / `BytesN`) and `VecMut<u8, S>` (including
+// `BytesMut` / `BytesMutN`) are available across core, alloc, and std tiers; `LocalVec<u8, S>`
+// is available under `alloc` or `std`. Fixed-width reads route through `packvec_0_1::Buf` and its
+// crate-owned `TryGetError`.
+#[cfg(feature = "packvec_0_1")]
+const _: () = {
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  use packvec_0_1::LocalVec;
+  use packvec_0_1::{Buf, InlineSize, Vec, VecMut};
+
+  macro_rules! read_fixed_specification {
+    ($($ty:ident), +$(,)?) => {
+      paste::paste! {
+        $(
+          #[inline]
+          fn [<read_ $ty _le>](&mut self) -> $ty {
+            Buf::[<get_ $ty _le>](self)
+          }
+
+          #[inline]
+          fn [<read_ $ty _le_checked>](&mut self) -> Option<$ty> {
+            Buf::[<try_get_ $ty _le>](self).ok()
+          }
+
+          #[inline]
+          fn [<try_read_ $ty _le>](&mut self) -> Result<$ty, TryReadError> {
+            Buf::[<try_get_ $ty _le>](self).map_err(Into::into)
+          }
+
+          #[inline]
+          fn [<read_ $ty _be>](&mut self) -> $ty {
+            Buf::[<get_ $ty>](self)
+          }
+
+          #[inline]
+          fn [<read_ $ty _be_checked>](&mut self) -> Option<$ty> {
+            Buf::[<try_get_ $ty>](self).ok()
+          }
+
+          #[inline]
+          fn [<try_read_ $ty _be>](&mut self) -> Result<$ty, TryReadError> {
+            Buf::[<try_get_ $ty>](self).map_err(Into::into)
+          }
+
+          #[inline]
+          fn [<read_ $ty _ne>](&mut self) -> $ty {
+            Buf::[<get_ $ty _ne>](self)
+          }
+
+          #[inline]
+          fn [<read_ $ty _ne_checked>](&mut self) -> Option<$ty> {
+            Buf::[<try_get_ $ty _ne>](self).ok()
+          }
+
+          #[inline]
+          fn [<try_read_ $ty _ne>](&mut self) -> Result<$ty, TryReadError> {
+            Buf::[<try_get_ $ty _ne>](self).map_err(Into::into)
+          }
+        )*
+      }
+    };
+  }
+
+  #[cfg_attr(docsrs, doc(cfg(feature = "packvec_0_1")))]
+  impl<S: InlineSize> EmptyChunk for Vec<u8, S> {
+    #[inline]
+    fn empty() -> Self
+    where
+      Self: Sized,
+    {
+      Vec::new()
+    }
+  }
+
+  #[cfg_attr(docsrs, doc(cfg(feature = "packvec_0_1")))]
+  impl<S: InlineSize> Chunk for Vec<u8, S> {
+    #[inline]
+    fn remaining(&self) -> usize {
+      Vec::len(self)
+    }
+
+    #[inline]
+    fn has_remaining(&self) -> bool {
+      !Vec::is_empty(self)
+    }
+
+    #[inline]
+    fn buffer(&self) -> &[u8] {
+      Vec::as_slice(self)
+    }
+
+    #[inline]
+    fn advance(&mut self, cnt: usize) {
+      Vec::advance(self, cnt);
+    }
+
+    #[inline]
+    fn truncate(&mut self, len: usize) {
+      Vec::truncate(self, len);
+    }
+
+    #[inline]
+    fn segment(&self, range: impl RangeBounds<usize>) -> Self {
+      Vec::slice(self, range)
+    }
+
+    #[inline]
+    fn split_off(&mut self, at: usize) -> Self {
+      Vec::split_off(self, at)
+    }
+
+    #[inline]
+    fn split_to(&mut self, at: usize) -> Self {
+      Vec::split_to(self, at)
+    }
+
+    #[inline]
+    fn read_u8(&mut self) -> u8 {
+      Buf::get_u8(self)
+    }
+
+    #[inline]
+    fn read_u8_checked(&mut self) -> Option<u8> {
+      Buf::try_get_u8(self).ok()
+    }
+
+    #[inline]
+    fn try_read_u8(&mut self) -> Result<u8, TryReadError> {
+      Buf::try_get_u8(self).map_err(Into::into)
+    }
+
+    #[inline]
+    fn read_i8(&mut self) -> i8 {
+      Buf::get_i8(self)
+    }
+
+    #[inline]
+    fn read_i8_checked(&mut self) -> Option<i8> {
+      Buf::try_get_i8(self).ok()
+    }
+
+    #[inline]
+    fn try_read_i8(&mut self) -> Result<i8, TryReadError> {
+      Buf::try_get_i8(self).map_err(Into::into)
+    }
+
+    // Shares static and heap storage into `packvec_0_1::Bytes` without copying for every budget;
+    // inline windows at non-default budgets are copied by `Buf::copy_to_bytes`.
+    #[cfg(any(feature = "std", feature = "alloc"))]
+    #[inline]
+    fn to_packvec(&self) -> ::packvec_0_1::Bytes {
+      let mut cloned = self.clone();
+      let len = cloned.len();
+      Buf::copy_to_bytes(&mut cloned, len)
+    }
+
+    read_fixed_specification!(u16, u32, u64, u128, i16, i32, i64, i128, f32, f64);
+  }
+
+  #[cfg_attr(docsrs, doc(cfg(feature = "packvec_0_1")))]
+  impl<S: InlineSize> EmptyChunk for VecMut<u8, S> {
+    #[inline]
+    fn empty() -> Self
+    where
+      Self: Sized,
+    {
+      VecMut::try_from_slice(&[]).expect("empty slice fits every budget")
+    }
+  }
+
+  #[cfg_attr(docsrs, doc(cfg(feature = "packvec_0_1")))]
+  impl<S: InlineSize> Chunk for VecMut<u8, S> {
+    #[inline]
+    fn remaining(&self) -> usize {
+      VecMut::len(self)
+    }
+
+    #[inline]
+    fn has_remaining(&self) -> bool {
+      !VecMut::is_empty(self)
+    }
+
+    #[inline]
+    fn buffer(&self) -> &[u8] {
+      VecMut::as_slice(self)
+    }
+
+    #[inline]
+    fn advance(&mut self, cnt: usize) {
+      VecMut::advance(self, cnt);
+    }
+
+    #[inline]
+    fn truncate(&mut self, len: usize) {
+      VecMut::truncate(self, len);
+    }
+
+    // O(n) copy into an independent buffer, delegating range validation to `&[u8]` so it panics
+    // iff the range is invalid or exceeds `len`. A subslice that fits inline returns directly;
+    // a longer subslice can only come from an already heap-backed `self` (so `extend_from_slice`
+    // is guaranteed to grow on the same budget).
+    #[inline]
+    fn segment(&self, range: impl RangeBounds<usize>) -> Self {
+      let slice = VecMut::as_slice(self);
+      let sub = <&[u8] as Chunk>::segment(&slice, range);
+      packvec_copy_vec_mut(sub)
+    }
+
+    // packvec's `VecMut::split_off` panics only at `at > capacity`; the buffo contract is
+    // `at > len`. Empty and full splits short-circuit without allocating; when shared heap
+    // ownership is unavailable, copying only the smaller initialized side avoids allocating spare
+    // capacity or quadratic retention in either split direction.
+    #[inline]
+    fn split_off(&mut self, at: usize) -> Self {
+      let len = VecMut::len(self);
+      check_out_of_bounds("split_off", at, len);
+      if at == len {
+        return <Self as EmptyChunk>::empty();
+      }
+      if at == 0 {
+        return core::mem::replace(self, <Self as EmptyChunk>::empty());
+      }
+      if !packvec_has_shared_ownership() {
+        return packvec_split_off_copying(self, at);
+      }
+      VecMut::split_off(self, at)
+    }
+
+    // Empty and full splits short-circuit without allocating. When shared heap ownership is
+    // unavailable, copying only the smaller initialized side avoids quadratic copying and
+    // retention regardless of which half the caller retains or continues splitting.
+    #[inline]
+    fn split_to(&mut self, at: usize) -> Self {
+      let len = VecMut::len(self);
+      check_out_of_bounds("split_to", at, len);
+      if at == 0 {
+        return <Self as EmptyChunk>::empty();
+      }
+      if at == len {
+        return core::mem::replace(self, <Self as EmptyChunk>::empty());
+      }
+      if !packvec_has_shared_ownership() {
+        return packvec_split_to_copying(self, at);
+      }
+      VecMut::split_to(self, at)
+    }
+
+    #[inline]
+    fn read_u8(&mut self) -> u8 {
+      Buf::get_u8(self)
+    }
+
+    #[inline]
+    fn read_u8_checked(&mut self) -> Option<u8> {
+      Buf::try_get_u8(self).ok()
+    }
+
+    #[inline]
+    fn try_read_u8(&mut self) -> Result<u8, TryReadError> {
+      Buf::try_get_u8(self).map_err(Into::into)
+    }
+
+    #[inline]
+    fn read_i8(&mut self) -> i8 {
+      Buf::get_i8(self)
+    }
+
+    #[inline]
+    fn read_i8_checked(&mut self) -> Option<i8> {
+      Buf::try_get_i8(self).ok()
+    }
+
+    #[inline]
+    fn try_read_i8(&mut self) -> Result<i8, TryReadError> {
+      Buf::try_get_i8(self).map_err(Into::into)
+    }
+
+    read_fixed_specification!(u16, u32, u64, u128, i16, i32, i64, i128, f32, f64);
+  }
+
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  #[cfg_attr(
+    docsrs,
+    doc(cfg(all(feature = "packvec_0_1", any(feature = "std", feature = "alloc"))))
+  )]
+  impl<S: InlineSize> Chunk for LocalVec<u8, S> {
+    #[inline]
+    fn remaining(&self) -> usize {
+      LocalVec::len(self)
+    }
+
+    #[inline]
+    fn has_remaining(&self) -> bool {
+      !LocalVec::is_empty(self)
+    }
+
+    #[inline]
+    fn buffer(&self) -> &[u8] {
+      LocalVec::as_slice(self)
+    }
+
+    #[inline]
+    fn advance(&mut self, cnt: usize) {
+      LocalVec::advance(self, cnt);
+    }
+
+    #[inline]
+    fn truncate(&mut self, len: usize) {
+      LocalVec::truncate(self, len);
+    }
+
+    #[inline]
+    fn segment(&self, range: impl RangeBounds<usize>) -> Self {
+      LocalVec::slice(self, range)
+    }
+
+    #[inline]
+    fn split_off(&mut self, at: usize) -> Self {
+      check_out_of_bounds("split_off", at, LocalVec::len(self));
+      let tail = LocalVec::slice(self, at..);
+      LocalVec::truncate(self, at);
+      tail
+    }
+
+    #[inline]
+    fn split_to(&mut self, at: usize) -> Self {
+      check_out_of_bounds("split_to", at, LocalVec::len(self));
+      let head = LocalVec::slice(self, ..at);
+      LocalVec::advance(self, at);
+      head
+    }
+
+    #[inline]
+    fn read_u8(&mut self) -> u8 {
+      Buf::get_u8(self)
+    }
+
+    #[inline]
+    fn read_u8_checked(&mut self) -> Option<u8> {
+      Buf::try_get_u8(self).ok()
+    }
+
+    #[inline]
+    fn try_read_u8(&mut self) -> Result<u8, TryReadError> {
+      Buf::try_get_u8(self).map_err(Into::into)
+    }
+
+    #[inline]
+    fn read_i8(&mut self) -> i8 {
+      Buf::get_i8(self)
+    }
+
+    #[inline]
+    fn read_i8_checked(&mut self) -> Option<i8> {
+      Buf::try_get_i8(self).ok()
+    }
+
+    #[inline]
+    fn try_read_i8(&mut self) -> Result<i8, TryReadError> {
+      Buf::try_get_i8(self).map_err(Into::into)
+    }
+
+    read_fixed_specification!(u16, u32, u64, u128, i16, i32, i64, i128, f32, f64);
+  }
+};
+
 #[inline]
 fn check_segment<R: RangeBounds<usize>>(
   range: R,
@@ -4022,5 +4514,305 @@ mod tests {
 
     let mut buf = Buffer::try_from(&[1u8, 2, 3][..]).unwrap();
     let _ = Chunk::split_off(&mut buf, 4);
+  }
+
+  #[cfg(feature = "packvec_0_1")]
+  #[test]
+  fn packvec_vec_core_chunk() {
+    use packvec_0_1::{typenum::U0, Bytes, BytesN, Vec};
+
+    let mut buf = Bytes::try_from_slice(&[0x12u8, 0x34, 0x56, 0x78, 0x9A]).unwrap();
+    assert_eq!(Chunk::remaining(&buf), 5);
+    assert!(Chunk::has_remaining(&buf));
+    assert_eq!(Chunk::remaining(&buf), Chunk::buffer(&buf).len());
+    assert_eq!(buf.read_u8(), 0x12);
+    assert_eq!(buf.read_u16_be(), 0x3456);
+    assert_eq!(Chunk::buffer(&buf), &[0x78, 0x9A]);
+
+    let err = buf.try_read_u32_le().unwrap_err();
+    assert_eq!(err.requested().get(), 4);
+    assert_eq!(err.available(), 2);
+    assert_eq!(Chunk::buffer(&buf), &[0x78, 0x9A]);
+
+    let mut static_buf = Bytes::from_static(b"hello world");
+    assert_eq!(Chunk::segment(&static_buf, 6..11).buffer(), b"world");
+    let tail = Chunk::split_off(&mut static_buf, 5);
+    assert_eq!(Chunk::buffer(&static_buf), b"hello");
+    assert_eq!(Chunk::buffer(&tail), b" world");
+
+    let mut zero_budget = Vec::<u8, U0>::try_from_static(b"hello world").unwrap();
+    let head = Chunk::split_to(&mut zero_budget, 5);
+    assert_eq!(Chunk::buffer(&head), b"hello");
+    assert_eq!(Chunk::buffer(&zero_budget), b" world");
+
+    let mut small = BytesN::<8>::try_from_slice(&[1u8, 2, 3, 4]).unwrap();
+    Chunk::advance(&mut small, 1);
+    Chunk::truncate(&mut small, 2);
+    assert_eq!(Chunk::buffer(&small), &[2, 3]);
+
+    let empty = <Bytes as EmptyChunk>::empty();
+    assert_eq!(Chunk::remaining(&empty), 0);
+    assert!(!Chunk::has_remaining(&empty));
+
+    let empty_zero = <Vec<u8, U0> as EmptyChunk>::empty();
+    assert_eq!(Chunk::remaining(&empty_zero), 0);
+    assert!(!Chunk::has_remaining(&empty_zero));
+  }
+
+  #[cfg(feature = "packvec_0_1")]
+  #[test]
+  fn packvec_vec_mut_core_chunk() {
+    use packvec_0_1::{typenum::U0, BytesMut, BytesMutN, VecMut};
+
+    let mut buf = BytesMut::try_from_slice(b"hello world").unwrap();
+    assert_eq!(Chunk::remaining(&buf), 11);
+    assert!(Chunk::has_remaining(&buf));
+    assert_eq!(Chunk::remaining(&buf), Chunk::buffer(&buf).len());
+    assert_eq!(Chunk::segment(&buf, 0..5).buffer(), b"hello");
+
+    let tail = Chunk::split_off(&mut buf, 5);
+    assert_eq!(Chunk::buffer(&buf), b"hello");
+    assert_eq!(Chunk::buffer(&tail), b" world");
+
+    let mut buf2 = BytesMut::try_from_slice(b"hello world").unwrap();
+    let head = Chunk::split_to(&mut buf2, 5);
+    assert_eq!(Chunk::buffer(&head), b"hello");
+    assert_eq!(Chunk::buffer(&buf2), b" world");
+
+    let mut buf3 = BytesMut::try_from_slice(b"hello world").unwrap();
+    let short_tail = Chunk::split_off(&mut buf3, 7);
+    assert_eq!(Chunk::buffer(&buf3), b"hello w");
+    assert_eq!(Chunk::buffer(&short_tail), b"orld");
+
+    let mut buf4 = BytesMut::try_from_slice(b"hello world").unwrap();
+    let long_head = Chunk::split_to(&mut buf4, 7);
+    assert_eq!(Chunk::buffer(&long_head), b"hello w");
+    assert_eq!(Chunk::buffer(&buf4), b"orld");
+
+    let mut small = BytesMutN::<8>::try_from_slice(&[0x12u8, 0x34, 0x56, 0x78]).unwrap();
+    assert_eq!(small.read_u16_le(), 0x3412);
+    assert_eq!(Chunk::buffer(&small), &[0x56, 0x78]);
+    Chunk::truncate(&mut small, 1);
+    assert_eq!(Chunk::buffer(&small), &[0x56]);
+
+    let empty = <BytesMut as EmptyChunk>::empty();
+    assert_eq!(Chunk::remaining(&empty), 0);
+    assert!(!Chunk::has_remaining(&empty));
+
+    let empty_zero = <VecMut<u8, U0> as EmptyChunk>::empty();
+    assert_eq!(Chunk::remaining(&empty_zero), 0);
+    assert!(!Chunk::has_remaining(&empty_zero));
+  }
+
+  #[cfg(feature = "packvec_0_1")]
+  #[test]
+  #[should_panic]
+  fn packvec_vec_mut_inline_split_off_between_len_and_capacity_panics() {
+    use packvec_0_1::BytesMut;
+
+    let mut buf = BytesMut::new();
+    buf.extend_from_slice(&[1, 2, 3, 4, 5]);
+    assert!(buf.capacity() >= 10);
+    let _ = Chunk::split_off(&mut buf, 10);
+  }
+
+  #[cfg(all(feature = "packvec_0_1", any(feature = "std", feature = "alloc")))]
+  #[test]
+  fn packvec_heap_and_conversions_chunk() {
+    use packvec_0_1::{typenum::U0, Bytes, BytesMut, BytesN, LocalVec, LocalVecN, Vec, VecMut};
+    use std::rc::Rc;
+    use std::vec;
+
+    let payload = vec![0xABu8; 64];
+    let mut heap = Bytes::copy_from_slice(&payload);
+    Chunk::advance(&mut heap, 4);
+    Chunk::truncate(&mut heap, 40);
+    let converted = heap.to_packvec();
+    assert_eq!(converted.as_slice(), &payload[4..44]);
+    assert!(core::ptr::eq(heap.as_ptr(), converted.as_ptr()));
+    assert_eq!(heap.to_packvec_mut().as_slice(), &payload[4..44]);
+
+    let zero_budget = Vec::<u8, U0>::copy_from_slice(&payload);
+    let zero_converted = zero_budget.to_packvec();
+    assert_eq!(zero_converted.as_slice(), payload.as_slice());
+    assert!(core::ptr::eq(zero_budget.as_ptr(), zero_converted.as_ptr()));
+
+    let wide_inline = BytesN::<64>::try_from_slice(&[0x42u8; 40]).unwrap();
+    let wide_converted = wide_inline.to_packvec();
+    assert_eq!(wide_converted.as_slice(), &[0x42u8; 40]);
+
+    let slice = Wrapper(&[1, 2, 3, 4, 5]);
+    assert_eq!(slice.to_packvec().as_slice(), &[1, 2, 3, 4, 5]);
+    assert_eq!(slice.to_packvec_mut().as_slice(), &[1, 2, 3, 4, 5]);
+
+    // Heap `VecMut` exercises both inline and heap-growth branches of `segment`.
+    let mut heap_mut = BytesMut::with_capacity(128);
+    heap_mut.extend_from_slice(&payload);
+    let small_seg = Chunk::segment(&heap_mut, 0..5);
+    assert_eq!(Chunk::buffer(&small_seg), &payload[..5]);
+    let large_seg = Chunk::segment(&heap_mut, 4..50);
+    assert_eq!(Chunk::buffer(&large_seg), &payload[4..50]);
+
+    let mut zero_mut = VecMut::<u8, U0>::with_capacity(64);
+    zero_mut.extend_from_slice(b"hello world");
+    assert_eq!(Chunk::segment(&zero_mut, 2..2).buffer(), b"");
+    assert_eq!(Chunk::segment(&zero_mut, 6..11).buffer(), b"world");
+    let tail = Chunk::split_off(&mut zero_mut, 5);
+    assert_eq!(Chunk::buffer(&zero_mut), b"hello");
+    assert_eq!(Chunk::buffer(&tail), b" world");
+
+    // `LocalVec` across default and wider budgets.
+    let mut local = LocalVec::from_rc(Rc::from(&b"hello world"[..]));
+    assert_eq!(Chunk::remaining(&local), 11);
+    assert!(Chunk::has_remaining(&local));
+    assert_eq!(Chunk::segment(&local, 6..11).buffer(), b"world");
+    let local_tail = Chunk::split_off(&mut local, 5);
+    assert_eq!(Chunk::buffer(&local), b"hello");
+    assert_eq!(Chunk::buffer(&local_tail), b" world");
+
+    let mut local2 = LocalVec::from_rc(Rc::from(&b"hello world"[..]));
+    let local_head = Chunk::split_to(&mut local2, 5);
+    assert_eq!(Chunk::buffer(&local_head), b"hello");
+    assert_eq!(Chunk::buffer(&local2), b" world");
+    assert_eq!(local2.to_packvec().as_slice(), b" world");
+    assert_eq!(local2.to_packvec_mut().as_slice(), b" world");
+
+    let mut local_wide =
+      LocalVecN::<u8, 64>::try_from_rc(Rc::from(&[0x12u8, 0x34, 0x56, 0x78][..])).unwrap();
+    assert_eq!(local_wide.read_u16_le(), 0x3412);
+    assert_eq!(Chunk::buffer(&local_wide), &[0x56, 0x78]);
+    let err = local_wide.try_read_u32_be().unwrap_err();
+    assert_eq!(err.requested().get(), 4);
+    assert_eq!(err.available(), 2);
+    assert_eq!(Chunk::buffer(&local_wide), &[0x56, 0x78]);
+  }
+
+  #[cfg(all(feature = "packvec_0_1", any(feature = "std", feature = "alloc")))]
+  #[test]
+  #[should_panic]
+  fn packvec_vec_mut_heap_split_off_between_len_and_capacity_panics() {
+    use packvec_0_1::BytesMut;
+
+    let mut buf = BytesMut::with_capacity(128);
+    buf.extend_from_slice(&[1, 2, 3, 4, 5]);
+    assert!(buf.capacity() >= 10);
+    let _ = Chunk::split_off(&mut buf, 10);
+  }
+
+  #[cfg(all(feature = "packvec_0_1", any(feature = "std", feature = "alloc")))]
+  #[test]
+  #[should_panic]
+  fn packvec_local_vec_split_off_out_of_bounds_panics() {
+    use packvec_0_1::LocalVec;
+    use std::rc::Rc;
+
+    let mut local = LocalVec::from_rc(Rc::from(&[1u8, 2, 3][..]));
+    let _ = Chunk::split_off(&mut local, 4);
+  }
+
+  #[cfg(all(feature = "packvec_0_1", any(feature = "std", feature = "alloc")))]
+  #[test]
+  fn packvec_vec_mut_copying_splits_avoid_spare_capacity_and_quadratic_retention() {
+    use packvec_0_1::{typenum::U0, BytesMut, VecMut};
+    use std::vec;
+
+    // `split_off` copies only the smaller initialized side (never spare capacity).
+    let mut buf = BytesMut::with_capacity(1024);
+    buf.extend_from_slice(&[0xAAu8; 100]);
+    let short_tail = packvec_split_off_copying(&mut buf, 90);
+    assert_eq!(short_tail.as_slice(), &[0xAAu8; 10]);
+    assert_eq!(short_tail.capacity(), BytesMut::INLINE_CAPACITY);
+    assert_eq!(buf.len(), 90);
+
+    // When prefix is smaller (`10 <= 80`), `split_off` copies prefix inline and returns original.
+    let long_tail = packvec_split_off_copying(&mut buf, 10);
+    assert_eq!(long_tail.as_slice(), &[0xAAu8; 80]);
+    assert_eq!(buf.as_slice(), &[0xAAu8; 10]);
+    assert_eq!(buf.capacity(), BytesMut::INLINE_CAPACITY);
+
+    // When suffix is smaller (`10 < 70`), `split_to` copies suffix inline and returns original.
+    let mut buf2 = long_tail;
+    let long_head = packvec_split_to_copying(&mut buf2, 70);
+    assert_eq!(long_head.as_slice(), &[0xAAu8; 70]);
+    assert_eq!(buf2.as_slice(), &[0xAAu8; 10]);
+    assert_eq!(buf2.capacity(), BytesMut::INLINE_CAPACITY);
+
+    // Repeated 1-byte `split_to` continuing with `self` keeps every prefix inline.
+    let expected: std::vec::Vec<u8> = (0..1024).map(|i| (i & 0xFF) as u8).collect();
+    let mut repeated = BytesMut::with_capacity(1024);
+    repeated.extend_from_slice(&expected);
+    let mut prefixes = vec![];
+    for _ in 0..1023 {
+      let head = packvec_split_to_copying(&mut repeated, 1);
+      assert_eq!(head.capacity(), BytesMut::INLINE_CAPACITY);
+      prefixes.push(head);
+    }
+    prefixes.push(Chunk::split_to(&mut repeated, 1));
+    assert!(repeated.is_empty());
+    let collected: std::vec::Vec<u8> = prefixes.iter().map(|p| p.buffer()[0]).collect();
+    assert_eq!(collected, expected);
+
+    // Repeated `split_off(1)` saving `current` and continuing with returned suffix on `U0`:
+    // every saved 1-byte prefix has capacity 1 (does NOT retain the original 4 KiB allocation).
+    let expected_4k: std::vec::Vec<u8> = (0..4096).map(|i| (i & 0xFF) as u8).collect();
+    let mut current = VecMut::<u8, U0>::with_capacity(4096);
+    current.extend_from_slice(&expected_4k);
+    let mut saved_prefixes = vec![];
+    for _ in 0..4095 {
+      let next = packvec_split_off_copying(&mut current, 1);
+      assert_eq!(current.capacity(), 1);
+      saved_prefixes.push(current);
+      current = next;
+    }
+    saved_prefixes.push(current);
+    let collected_off: std::vec::Vec<u8> = saved_prefixes.iter().map(|p| p.buffer()[0]).collect();
+    assert_eq!(collected_off, expected_4k);
+
+    // Symmetric `split_to(len - 1)` saving `current` and continuing with returned prefix on `U0`:
+    // only one piece retains the original 4 KiB allocation; the other 4,095 pieces have capacity 1.
+    let mut current_rev = VecMut::<u8, U0>::with_capacity(4096);
+    current_rev.extend_from_slice(&expected_4k);
+    let mut saved_suffixes = vec![];
+    for _ in 0..4095 {
+      let at = current_rev.len() - 1;
+      let next = packvec_split_to_copying(&mut current_rev, at);
+      if at > 1 {
+        assert_eq!(current_rev.capacity(), 1);
+      } else {
+        assert_eq!(next.capacity(), 1);
+      }
+      saved_suffixes.push(current_rev);
+      current_rev = next;
+    }
+    saved_suffixes.push(current_rev);
+    assert_eq!(
+      saved_suffixes.iter().filter(|p| p.capacity() == 1).count(),
+      4095
+    );
+    saved_suffixes.reverse();
+    let collected_to: std::vec::Vec<u8> = saved_suffixes.iter().map(|p| p.buffer()[0]).collect();
+    assert_eq!(collected_to, expected_4k);
+
+    // Boundary splits (`at == 0` and `at == len`) short-circuit without allocating spare space.
+    let mut spare = BytesMut::with_capacity(1024);
+    spare.extend_from_slice(&[1, 2, 3, 4]);
+    let orig_ptr = spare.as_ptr();
+    let empty_tail = Chunk::split_off(&mut spare, 4);
+    assert!(empty_tail.is_empty());
+    assert_eq!(empty_tail.capacity(), BytesMut::INLINE_CAPACITY);
+    let moved = Chunk::split_off(&mut spare, 0);
+    assert!(spare.is_empty());
+    assert!(core::ptr::eq(moved.as_ptr(), orig_ptr));
+  }
+
+  #[cfg(all(feature = "packvec_0_1", any(feature = "std", feature = "alloc")))]
+  #[test]
+  #[should_panic]
+  fn packvec_local_vec_split_to_out_of_bounds_panics() {
+    use packvec_0_1::LocalVec;
+    use std::rc::Rc;
+
+    let mut local = LocalVec::from_rc(Rc::from(&[1u8, 2, 3][..]));
+    let _ = Chunk::split_to(&mut local, 4);
   }
 }

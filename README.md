@@ -52,11 +52,13 @@ buffo = "0.9"
 | `bytes_1` | No       | Enable integration with `bytes` 1.x         |
 | `smol_bytes_01` | No | Enable integration with `smol-bytes` 0.1.x |
 | `smol_bytes_02` | No | Enable integration with `smol-bytes` 0.2.x |
+| `packvec_0_1`   | No | Enable integration with `packvec` 0.1.x    |
 
-`smol_bytes_01` and `smol_bytes_02` can be enabled together. The existing
-`to_smol_bytes` / `to_smol_bytes_mut` conversions return the 0.1 types, while
+`smol_bytes_01`, `smol_bytes_02`, and `packvec_0_1` can be enabled together. The
+existing `to_smol_bytes` / `to_smol_bytes_mut` conversions return the 0.1 types,
 the version-qualified `to_smol_bytes_02` / `to_smol_bytes_mut_02` conversions
-return the 0.2 types. buffo 0.9 requires Rust 1.95 or newer.
+return the 0.2 types, and `to_packvec` / `to_packvec_mut` return the `packvec`
+0.1 types. buffo 0.9 requires Rust 1.95 or newer.
 
 ## Alternatives
 

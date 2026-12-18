@@ -1,5 +1,14 @@
 # UNRELEASED
 
+### Added
+
+- Optional `packvec_0_1` feature integrating [`packvec`](https://crates.io/crates/packvec) 0.1
+  (read-only, matching `bytes_1` and `smol-bytes`): `Chunk`/`EmptyChunk` for `packvec::Vec<u8, S>`
+  and `packvec::VecMut<u8, S>` across `core`, `alloc`, and `std` tiers; `Chunk` for
+  `packvec::LocalVec<u8, S>` under `alloc`/`std`; `Chunk::to_packvec` (zero-copy for static and
+  heap `packvec::Vec<u8, S>`) and `Chunk::to_packvec_mut` under `alloc`/`std`; and total
+  `From<packvec::TryGetError>` conversions for `TryAdvanceError` and `TryReadError`.
+
 # RELEASED
 
 ## 0.9.0 (Oct 21st, 2026)
