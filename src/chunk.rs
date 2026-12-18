@@ -4769,18 +4769,26 @@ mod tests {
     assert_eq!(collected_off, expected_4k);
 
     // Symmetric `split_to(len - 1)` saving `current` and continuing with returned prefix on `U0`:
-    // every saved 1-byte suffix has capacity 1 (does NOT retain the original 4 KiB allocation).
+    // only one piece retains the original 4 KiB allocation; the other 4,095 pieces have capacity 1.
     let mut current_rev = VecMut::<u8, U0>::with_capacity(4096);
     current_rev.extend_from_slice(&expected_4k);
     let mut saved_suffixes = vec![];
     for _ in 0..4095 {
       let at = current_rev.len() - 1;
       let next = packvec_split_to_copying(&mut current_rev, at);
-      assert_eq!(current_rev.capacity(), 1);
+      if at > 1 {
+        assert_eq!(current_rev.capacity(), 1);
+      } else {
+        assert_eq!(next.capacity(), 1);
+      }
       saved_suffixes.push(current_rev);
       current_rev = next;
     }
     saved_suffixes.push(current_rev);
+    assert_eq!(
+      saved_suffixes.iter().filter(|p| p.capacity() == 1).count(),
+      4095
+    );
     saved_suffixes.reverse();
     let collected_to: std::vec::Vec<u8> = saved_suffixes.iter().map(|p| p.buffer()[0]).collect();
     assert_eq!(collected_to, expected_4k);
