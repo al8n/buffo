@@ -1,5 +1,22 @@
 # UNRELEASED
 
+### Added
+
+- Optional `packvec_0_2` feature (documented MSRV exception: requires Rust 1.100+, while crate
+  MSRV stays 1.95) integrating [`packvec`](https://crates.io/crates/packvec) 0.2 alongside
+  `packvec_0_1`: `Chunk` and `EmptyChunk` for `packvec::Vec<u8, S, A>` and
+  `packvec::VecMut<u8, S, A>` across `core`, `alloc`, and `std` tiers, and `Chunk` for
+  `packvec::LocalVec<u8, S, A>` under `alloc`/`std`, generic over any allocator `A` with minimal
+  bounds (`A: Clone` only on `VecMut` splits); `Chunk::to_packvec_0_2` and
+  `Chunk::to_packvec_mut_0_2` under `alloc`/`std`; and total `From<packvec::TryGetError>`
+  conversions for `TryAdvanceError` and `TryReadError`.
+- Optional `allocator_api` feature (off by default; documented MSRV exception: requires Rust
+  1.100+) adding fallible allocator-accepting conversions `Chunk::to_vec_in`,
+  `Chunk::to_packvec_0_2_in`, and `Chunk::to_packvec_mut_0_2_in` (without breaking `dyn Chunk`
+  object safety), and generalizing `ChunkMut` and `EmptyChunk` on `Box<T, A>` to any allocator `A`.
+- Documented split allocation costs and out-of-memory abort behavior across `Chunk` methods and
+  buffer implementations.
+
 # RELEASED
 
 ## 0.9.1 (Dec 19th, 2026)

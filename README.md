@@ -49,16 +49,26 @@ buffo = "0.9"
 | --------- | -------- | ------------------------------------------- |
 | `std`     | Yes      | Enables `std` integration                   |
 | `alloc`   | No       | Enables heap-allocated buffer support       |
+| `allocator_api` | No | Enables fallible allocator-aware buffer conversions (`*_in`) and `Box<T, A>` support (requires Rust 1.100+) |
 | `bytes_1` | No       | Enable integration with `bytes` 1.x         |
 | `smol_bytes_01` | No | Enable integration with `smol-bytes` 0.1.x |
 | `smol_bytes_02` | No | Enable integration with `smol-bytes` 0.2.x |
 | `packvec_0_1`   | No | Enable integration with `packvec` 0.1.x    |
+| `packvec_0_2`   | No | Enable integration with `packvec` 0.2.x over any allocator `A` (requires Rust 1.100+) |
 
-`smol_bytes_01`, `smol_bytes_02`, and `packvec_0_1` can be enabled together. The
-existing `to_smol_bytes` / `to_smol_bytes_mut` conversions return the 0.1 types,
-the version-qualified `to_smol_bytes_02` / `to_smol_bytes_mut_02` conversions
-return the 0.2 types, and `to_packvec` / `to_packvec_mut` return the `packvec`
-0.1 types. buffo 0.9 requires Rust 1.95 or newer.
+`smol_bytes_01`, `smol_bytes_02`, `packvec_0_1`, and `packvec_0_2` can be
+enabled together. The existing `to_smol_bytes` / `to_smol_bytes_mut`
+conversions return the 0.1 types, `to_smol_bytes_02` / `to_smol_bytes_mut_02`
+return the 0.2 types, `to_packvec` / `to_packvec_mut` return the `packvec` 0.1
+types, and `to_packvec_0_2` / `to_packvec_mut_0_2` return the `packvec` 0.2
+types. With `allocator_api`, fallible allocator-accepting twins (`to_vec_in`,
+and with `packvec_0_2`, `to_packvec_0_2_in` / `to_packvec_mut_0_2_in`) allocate
+into a caller-provided allocator and return an error on refusal instead of
+aborting.
+
+buffo 0.9 requires Rust 1.95 or newer. The optional `allocator_api` and
+`packvec_0_2` features are documented MSRV exceptions requiring Rust 1.100 or
+newer.
 
 ## Alternatives
 
