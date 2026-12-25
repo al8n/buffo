@@ -1,5 +1,9 @@
 # UNRELEASED
 
+# RELEASED
+
+## 0.9.2 (Dec 25th, 2026)
+
 ### Added
 
 - Optional `packvec_0_2` feature (documented MSRV exception: requires Rust 1.100+, while crate
@@ -16,8 +20,6 @@
   object safety), and generalizing `ChunkMut` and `EmptyChunk` on `Box<T, A>` to any allocator `A`.
 - Documented split allocation costs and out-of-memory abort behavior across `Chunk` methods and
   buffer implementations.
-
-# RELEASED
 
 ## 0.9.1 (Dec 19th, 2026)
 
