@@ -2377,7 +2377,10 @@ impl<T: ChunkMut + ?Sized> ChunkMut for &mut T {
   deref_forward_buf_mut!();
 }
 
-#[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg(all(
+  not(feature = "allocator_api"),
+  any(feature = "std", feature = "alloc")
+))]
 const _: () = {
   impl<T: ChunkMut + ?Sized> ChunkMut for std::boxed::Box<T> {
     deref_forward_buf_mut!();
@@ -2397,6 +2400,42 @@ const _: () = {
       Self: Sized,
     {
       std::boxed::Box::new(T::empty())
+    }
+  }
+};
+
+#[cfg(all(feature = "allocator_api", any(feature = "std", feature = "alloc")))]
+const _: () = {
+  /// Forwards [`ChunkMut`] through a boxed buffer over any allocator `A`
+  /// (generic over `A` when `allocator_api` is enabled; `Global` otherwise).
+  #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+  impl<T: ChunkMut + ?Sized, A: core::alloc::Allocator> ChunkMut for std::boxed::Box<T, A> {
+    deref_forward_buf_mut!();
+  }
+
+  /// Allocates an empty boxed buffer in `A::default()` (generic over `A` when
+  /// `allocator_api` is enabled; `Global` otherwise). A box over an allocator without
+  /// `Default` (such as `&Arena`) implements [`ChunkMut`] but not [`EmptyChunk`].
+  /// Refused memory aborts the process if `T` is non-zero-sized.
+  #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+  impl<T: EmptyChunk, A: core::alloc::Allocator + Default> EmptyChunk for std::boxed::Box<T, A> {
+    /// ```rust
+    /// use buffo::{EmptyChunk, ChunkMut};
+    ///
+    /// let mut slice = <Box<&mut [u8]>>::empty();
+    /// assert_eq!(slice.remaining_mut(), 0);
+    /// assert!(!slice.has_remaining_mut());
+    /// ```
+    #[inline]
+    #[allow(
+      clippy::incompatible_msrv,
+      reason = "optional allocator_api feature is a documented Rust 1.100 MSRV exception"
+    )]
+    fn empty() -> Self
+    where
+      Self: Sized,
+    {
+      std::boxed::Box::new_in(T::empty(), A::default())
     }
   }
 };
