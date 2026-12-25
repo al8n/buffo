@@ -849,6 +849,7 @@ mod custom_allocator_tests {
   use super::support::{
     assert_zero_global_allocs, global_alloc_counts, CountingArena, DefaultTestAlloc, SingleUseAlloc,
   };
+  #[cfg(feature = "allocator_api")]
   use core::alloc::Allocator;
 
   #[test]
