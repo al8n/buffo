@@ -10,13 +10,6 @@ on:
       - 'LICENSE-*'
       - '**.md'
       - '**.txt'
-  pull_request:
-    paths-ignore:
-      - 'README'
-      - 'COPYRIGHT'
-      - 'LICENSE-*'
-      - '**.md'
-      - '**.txt'
   workflow_dispatch:
   schedule: [cron: "0 1 */30 * *"]
 
