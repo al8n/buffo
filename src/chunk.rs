@@ -765,8 +765,9 @@ pub trait EmptyChunk {
 ///   split.
 /// - **`packvec` `LocalVec<u8, S>` / `LocalVec<u8, S, A>`**: handles backed by a managed owner or
 ///   adopted vector never allocate on `segment`, `split_*`, `advance`, or `truncate`. A handle
-///   directly wrapping an `Rc<[u8]>` allocates a shared metadata `Rc` once if hidden ends exceed
-///   the compact counts, and aborts on OOM if refused.
+///   directly wrapping an `Rc<[u8]>` allocates a metadata `Rc` for each half whose hidden ends
+///   exceed the compact counts (up to two allocations on a single `split_off*` or `split_to*` when
+///   both halves overflow), and aborts on OOM if refused.
 /// - **Infallible copy conversions** (`to_vec`, `to_bytes`, `to_bytes_mut`, `to_smol_bytes*`,
 ///   `to_packvec*`): allocate on the global allocator unless an implementation shares storage
 ///   without copying, and abort on OOM. With the `allocator_api` feature enabled, use the fallible
@@ -4116,7 +4117,7 @@ impl_packvec_chunk!(
   },
   vec_chunk_doc = "Splitting or segmenting an already-shared or static handle allocates nothing. On an exact-capacity adopted `Vec` or a direct `Arc` whose hidden ends exceed compact counts, the first split, segment, advance, or truncate promotes the owner into a small shared block and aborts on OOM.",
   vec_mut_chunk_doc = "`advance` and `truncate` never allocate, and boundary splits (`at == 0` or `at == remaining()`) short-circuit without allocating. Interior splits (`split_off*`, `split_to*`) on a heap-backed buffer allocate a small window block per half (or copy the smaller side without shared ownership) and `segment`/`try_segment` copies into an independent buffer; refused memory aborts the process even in `*_checked`/`try_*`.",
-  local_vec_chunk_doc = "Handles backed by a custom owner never allocate on `segment`, `split_*`, `advance`, or `truncate`. A direct `Rc` handle allocates a shared metadata `Rc` once if hidden ends exceed compact counts and aborts on OOM if refused.",
+  local_vec_chunk_doc = "Handles backed by a custom owner never allocate on `segment`, `split_*`, `advance`, or `truncate`. A direct `Rc` handle allocates a metadata `Rc` for each half whose hidden ends exceed compact counts (up to two allocations on a split when both halves overflow) and aborts on OOM if refused.",
 );
 
 #[cfg(feature = "packvec_0_2")]
@@ -4141,7 +4142,7 @@ impl_packvec_chunk!(
   },
   vec_chunk_doc = "Works over every allocator `A` (no `A: Clone` bound). Splitting or segmenting an already-shared or static handle allocates nothing. On an exact-capacity adopted `Vec` whose allocator has zero size and no destructor (such as `Global`), or a direct `Arc` whose hidden ends exceed compact counts, the first split, segment, advance, or truncate promotes the owner into a small shared block and aborts on OOM.",
   vec_mut_chunk_doc = "Works over every cloneable allocator `A`. `advance` and `truncate` never allocate, and boundary splits (`at == 0` or `at == remaining()`) short-circuit without allocating. Interior splits (`split_off*`, `split_to*`) on a heap-backed buffer allocate a small window block per half from `A` (two blocks on the first split of an exclusive window, one thereafter) when shared ownership is enabled, or copy the smaller side into `A` without shared ownership; `segment`/`try_segment` copies into an independent buffer in `A`. Refused memory aborts the process even in `*_checked`/`try_*`. For handles of three words or more, freezing the buffer once with `try_freeze` removes that allocation risk from subsequent splits; a two-word `Global` handle freezes without a shared header and allocates one at its first interior split.",
-  local_vec_chunk_doc = "Works over every allocator `A` (no `A: Clone` bound). Handles backed by a managed owner or adopted `Vec<u8, A>` never allocate on `segment`, `split_*`, `advance`, or `truncate`. A direct `Rc` handle allocates a shared metadata `Rc` once if hidden ends exceed compact counts and aborts on OOM if refused.",
+  local_vec_chunk_doc = "Works over every allocator `A` (no `A: Clone` bound). Handles backed by a managed owner or adopted `Vec<u8, A>` never allocate on `segment`, `split_*`, `advance`, or `truncate`. A direct `Rc` handle allocates a metadata `Rc` for each half whose hidden ends exceed compact counts (up to two allocations on a split when both halves overflow) and aborts on OOM if refused.",
 );
 
 const _: () = {
