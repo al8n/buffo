@@ -1,0 +1,73 @@
+name: Evidence (codex)
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  evidence:
+    name: evidence (buffo codex)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust (stable) and i686-unknown-linux-gnu
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add i686-unknown-linux-gnu
+      - name: Install 32-bit C runtime for i686-unknown-linux-gnu (finding #3)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-multilib libc6-dev-i386
+      - name: Run 64-bit evidence tests (findings #1, #2, #4, #6, #7, #8, #9, #10)
+        run: |
+          set +e
+          cargo test --all-features --test codex_evidence --no-fail-fast -- --nocapture --test-threads=1
+          echo "=== 64-bit evidence exit code: $? ==="
+      - name: Run 32-bit evidence test on i686-unknown-linux-gnu (finding #3)
+        run: |
+          set +e
+          cargo test --target i686-unknown-linux-gnu --all-features --test codex_evidence evidence_buffo_3_local_vec_split_32bit_allocates_two_metadata_owners --no-fail-fast -- --nocapture --test-threads=1
+          echo "=== 32-bit evidence exit code: $? ==="
+      - name: Check core-only buffo + varing/alloc feature unification (finding #5)
+        shell: bash
+        run: |
+          set +e
+          TMPDIR_F5=$(mktemp -d)
+          cat > "$TMPDIR_F5/Cargo.toml" <<EOF
+          [package]
+          name = "buffo-evidence-f5"
+          version = "0.0.0"
+          edition = "2021"
+
+          [dependencies]
+          buffo = { path = "$GITHUB_WORKSPACE", default-features = false }
+          varing = { version = "0.14", default-features = false, features = ["alloc"] }
+          EOF
+          mkdir -p "$TMPDIR_F5/src"
+          cat > "$TMPDIR_F5/src/lib.rs" <<'EOF'
+          use buffo::{ChunkExt, error::DecodeVarintAtError};
+          use core::num::NonZeroUsize;
+
+          pub fn probe(data: &[u8]) -> Result<NonZeroUsize, DecodeVarintAtError> {
+            let chunk: &[u8] = data;
+            chunk.try_scan_varint_at(0)
+          }
+          EOF
+          cargo check --manifest-path "$TMPDIR_F5/Cargo.toml" 2>&1 | tee "$TMPDIR_F5/check.log"
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            first_err=$(grep -m1 '^error' "$TMPDIR_F5/check.log" || true)
+            echo "EVIDENCE buffo#5: core-only buffo + varing/alloc failed to compile (exit $rc): $first_err"
+          else
+            echo "EVIDENCE buffo#5: core-only buffo + varing/alloc compiled cleanly (exit 0)"
+          fi
+          rm -rf "$TMPDIR_F5"
