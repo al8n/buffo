@@ -1948,8 +1948,9 @@ pub trait Chunk {
   /// Converts the read buffer to a packvec 0.1 [`Bytes`](::packvec_0_1::Bytes) instance.
   ///
   /// Creates a new `Bytes` instance containing a copy of all available bytes in the buffer.
-  /// Implementations backed by `packvec` share static and heap storage without copying.
-  /// The original buffer remains unchanged.
+  /// Implementations on immutable `packvec` 0.1 `Vec<u8, S>` (`Bytes` / `BytesN`) share static
+  /// and heap storage without copying; mutable (`VecMut`) and thread-local (`LocalVec`) buffers
+  /// copy into a new `Bytes`. The original buffer remains unchanged.
   ///
   /// # Panics
   ///
@@ -1993,10 +1994,11 @@ pub trait Chunk {
   /// on the global allocator.
   ///
   /// Creates a new `Bytes` instance containing a copy of all available bytes in the buffer.
-  /// Implementations backed by `packvec` 0.2 share static storage without copying over every
-  /// allocator, and share heap storage without copying over the default (`Global`) allocator;
-  /// heap handles over any other allocator are copied into `Global`. The original buffer
-  /// remains unchanged.
+  /// Implementations on immutable `packvec` 0.2 `Vec<u8, S, A>` (`Bytes` / `BytesN`) share static
+  /// storage without copying over every allocator, and share heap storage without copying over
+  /// the default (`Global`) allocator; heap handles over any other allocator, as well as mutable
+  /// (`VecMut`) and thread-local (`LocalVec`) buffers, are copied into `Global`. The original
+  /// buffer remains unchanged.
   ///
   /// Requires Rust 1.100 or newer (optional `packvec_0_2` feature).
   ///
