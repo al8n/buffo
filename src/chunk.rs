@@ -2001,8 +2001,9 @@ pub trait Chunk {
   /// Implementations on immutable `packvec` 0.2 `Vec<u8, S, A>` (`Bytes` / `BytesN`) share static
   /// storage without copying over every allocator, and share heap storage without copying over
   /// the default (`Global`) allocator; heap handles over any other allocator, as well as mutable
-  /// (`VecMut`) and thread-local (`LocalVec`) buffers, are copied into `Global`. The original
-  /// buffer remains unchanged.
+  /// (`VecMut`) and thread-local (`LocalVec`) buffers, are copied into `Global`. Over another
+  /// allocator that has no size and no destructor, it may ask that allocator once;
+  /// `to_packvec_0_2_in` does not. The original buffer remains unchanged.
   ///
   /// Requires Rust 1.100 or newer (optional `packvec_0_2` feature).
   ///

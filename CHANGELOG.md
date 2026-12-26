@@ -14,8 +14,8 @@
 - Clarified documentation for two-word `try_freeze` split allocation, `LocalVec` split metadata
   allocation per overflowing half, varint preflight behavior on custom encoder errors,
   `TrySegmentError` saturation at `usize::MAX` inclusive, `packvec` `Vec` promotion on cursor vs.
-  sharing operations, `to_packvec`/`to_packvec_0_2` sharing scope, and custom-owner `Drop` panics
-  in `Chunk::truncate`.
+  sharing operations, `to_packvec`/`to_packvec_0_2` sharing scope and custom zero-sized allocator
+  behavior, and custom-owner `Drop` panics in `Chunk::truncate`.
 
 # RELEASED
 
