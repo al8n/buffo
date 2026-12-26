@@ -1,5 +1,22 @@
 # UNRELEASED
 
+### Fixed
+
+- `Peeker::split_to` and `Peeker::split_off` (and their `*_checked`/`try_*` twins) now obtain the
+  inner segment before updating cursor and reset bounds, preserving the peeker's window if
+  `B::segment` unwinds.
+- Core-only builds (`default-features = false`) now compile cleanly when another dependency enables
+  `varing/alloc`, preserving `&'static str` payloads and falling back to a static notice when an
+  error message requires `alloc`.
+
+### Changed
+
+- Clarified documentation for two-word `try_freeze` split allocation, `LocalVec` split metadata
+  allocation per overflowing half, varint preflight behavior on custom encoder errors,
+  `TrySegmentError` saturation at `usize::MAX` inclusive, `packvec` `Vec` promotion on cursor vs.
+  sharing operations, `to_packvec`/`to_packvec_0_2` sharing scope, and custom-owner `Drop` panics
+  in `Chunk::truncate`.
+
 # RELEASED
 
 ## 0.9.2 (Dec 25th, 2026)
