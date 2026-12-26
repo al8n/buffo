@@ -185,6 +185,9 @@ impl TrySegmentError {
   }
 
   /// Returns the end index of the requested range (exclusive).
+  ///
+  /// When an inclusive range ends at `usize::MAX`, the normalized exclusive end saturates at
+  /// `usize::MAX`.
   #[inline]
   pub const fn end(&self) -> usize {
     self.end
@@ -198,7 +201,8 @@ impl TrySegmentError {
 
   /// Returns the length of the requested range.
   ///
-  /// Returns 0 if start > end (invalid range).
+  /// Returns 0 if `start > end` (invalid range). When an inclusive range ends at `usize::MAX`,
+  /// this count is short by one because the normalized exclusive end saturates at `usize::MAX`.
   #[inline]
   pub const fn requested(&self) -> usize {
     self.end.saturating_sub(self.start)
@@ -213,7 +217,8 @@ impl TrySegmentError {
   /// Returns how many bytes the range extends beyond the buffer.
   ///
   /// Returns 0 if the range doesn't extend beyond the buffer
-  /// (e.g., when the error is due to start > end).
+  /// (e.g., when the error is due to `start > end`). When an inclusive range ends at `usize::MAX`,
+  /// this count is short by one because the normalized exclusive end saturates at `usize::MAX`.
   #[inline]
   pub const fn overflow(&self) -> usize {
     self.end.saturating_sub(self.available)
