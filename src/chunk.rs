@@ -1038,7 +1038,11 @@ pub trait Chunk {
   /// Shortens the buffer to the specified length, keeping the first `len` bytes.
   ///
   /// If `len` is greater than the buffer's current available bytes, this has no effect.
-  /// This operation cannot fail and will never panic.
+  /// This operation cannot fail and does not panic on its own, though releasing the last handle
+  /// to a custom owner (for example via `bytes::Bytes::from_owner` or
+  /// `packvec::Bytes::from_owner`) runs that owner's `Drop` implementation and will propagate any
+  /// panic it raises. See [`Chunk#allocation-and-out-of-memory-behavior`] for OOM behavior on
+  /// handles that promote on overflow.
   ///
   /// # Examples
   ///
