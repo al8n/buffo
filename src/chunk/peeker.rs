@@ -454,6 +454,10 @@ impl<B: Chunk> Chunk for Peeker<B> {
     let new_cursor = self.cursor + at;
     let old_limit = self.limit;
 
+    // Obtain the inner segment before updating fields so an unwind from `B::segment`
+    // leaves this peeker's window intact.
+    let buf = self.buf.segment(..);
+
     // Truncate self to [0, at) and update end so reset() stays bounded
     let self_end = Bound::Excluded(new_cursor);
     self.limit = self_end;
@@ -461,7 +465,7 @@ impl<B: Chunk> Chunk for Peeker<B> {
 
     // Return the right part [at, end) with start at the split point
     let start = Bound::Included(new_cursor);
-    Self::with_cursor_and_bounds_inner(self.buf.segment(..), new_cursor, start, old_limit)
+    Self::with_cursor_and_bounds_inner(buf, new_cursor, start, old_limit)
   }
 
   #[inline]
@@ -475,6 +479,10 @@ impl<B: Chunk> Chunk for Peeker<B> {
     let old_cursor = self.cursor;
     let new_end = self.cursor + at;
 
+    // Obtain the inner segment before updating fields so an unwind from `B::segment`
+    // leaves this peeker's window intact.
+    let buf = self.buf.segment(..);
+
     // Advance self to [at, end) and update start/end so reset() stays bounded
     self.cursor += at;
     self.start = Bound::Included(self.cursor);
@@ -483,7 +491,7 @@ impl<B: Chunk> Chunk for Peeker<B> {
     let start = Bound::Included(old_cursor);
     let end = Bound::Excluded(new_end);
     // Return the left part [0, at)
-    Self::with_cursor_and_bounds_inner(self.buf.segment(..), old_cursor, start, end)
+    Self::with_cursor_and_bounds_inner(buf, old_cursor, start, end)
   }
 }
 
@@ -936,5 +944,92 @@ mod tests {
     let mut left = peeker;
     left.reset();
     assert!(left.remaining() <= 2);
+  }
+
+  #[cfg(feature = "std")]
+  #[test]
+  fn test_peeker_split_unwind_preserves_window() {
+    use core::ops::RangeBounds;
+    use std::panic::{catch_unwind, AssertUnwindSafe};
+
+    struct PanicOnSegment {
+      data: &'static [u8],
+      panic_on_segment: bool,
+    }
+
+    impl Chunk for PanicOnSegment {
+      fn remaining(&self) -> usize {
+        self.data.len()
+      }
+
+      fn buffer(&self) -> &[u8] {
+        self.data
+      }
+
+      fn advance(&mut self, cnt: usize) {
+        self.data = &self.data[cnt..];
+      }
+
+      fn truncate(&mut self, len: usize) {
+        if len < self.data.len() {
+          self.data = &self.data[..len];
+        }
+      }
+
+      fn segment(&self, range: impl RangeBounds<usize>) -> Self {
+        if self.panic_on_segment {
+          panic!("injected segment panic");
+        }
+        let sub = <&[u8] as Chunk>::segment(&self.data, range);
+        Self {
+          data: sub,
+          panic_on_segment: false,
+        }
+      }
+
+      fn split_off(&mut self, at: usize) -> Self {
+        let tail = self.segment(at..);
+        self.truncate(at);
+        tail
+      }
+
+      fn split_to(&mut self, at: usize) -> Self {
+        let head = self.segment(..at);
+        self.advance(at);
+        head
+      }
+    }
+
+    // `try_split_to` leaves cursor, start, end, and limit intact when `B::segment` unwinds.
+    let mut p = Peeker::new(PanicOnSegment {
+      data: b"abcd",
+      panic_on_segment: true,
+    });
+    assert!(catch_unwind(AssertUnwindSafe(|| {
+      let _ = p.try_split_to(2);
+    }))
+    .is_err());
+    assert_eq!(p.remaining(), 4);
+    assert_eq!(p.position(), 0);
+    assert_eq!(p.buffer(), b"abcd");
+    p.reset();
+    assert_eq!(p.remaining(), 4);
+    assert_eq!(p.buffer(), b"abcd");
+
+    // `try_split_off` leaves cursor, start, end, and limit intact when `B::segment` unwinds.
+    let mut p = Peeker::new(PanicOnSegment {
+      data: b"abcd",
+      panic_on_segment: true,
+    });
+    assert!(catch_unwind(AssertUnwindSafe(|| {
+      let _ = p.try_split_off(2);
+    }))
+    .is_err());
+    assert_eq!(p.remaining(), 4);
+    assert_eq!(p.position(), 0);
+    assert_eq!(p.buffer(), b"abcd");
+    p.reset();
+    assert_eq!(p.remaining(), 4);
+    assert_eq!(p.buffer(), b"abcd");
   }
 }
