@@ -1160,6 +1160,82 @@ mod custom_allocator_tests {
       arena.assert_clean();
     }
 
+    #[cfg(any(target_pointer_width = "64", target_pointer_width = "32"))]
+    #[test]
+    fn packvec_0_2_two_word_cursor_change_promotes_while_wide_handle_does_not() {
+      if !has_shared_ownership() {
+        return;
+      }
+
+      #[cfg(target_pointer_width = "64")]
+      const TWO_WORDS: usize = 16;
+      #[cfg(target_pointer_width = "32")]
+      const TWO_WORDS: usize = 8;
+
+      assert_eq!(
+        core::mem::size_of::<BytesN<TWO_WORDS>>(),
+        2 * core::mem::size_of::<usize>()
+      );
+
+      // Exact-capacity two-word `Vec` promotes on its first 1-byte `advance`, not on later ones.
+      let mut adv = BytesN::<TWO_WORDS>::try_from_shared_vec(std::vec![0u8; 64]).unwrap();
+      let (before, _) = global_alloc_counts();
+      Chunk::advance(&mut adv, 1);
+      let (after, _) = global_alloc_counts();
+      assert_eq!(
+        after - before,
+        1,
+        "exact-capacity two-word handle should promote on its first 1-byte advance"
+      );
+      assert_zero_global_allocs(|| Chunk::advance(&mut adv, 1));
+      assert_eq!(adv.remaining(), 62);
+
+      // Exact-capacity two-word `Vec` promotes on its first 1-byte `truncate`, not on later ones.
+      let mut trunc = BytesN::<TWO_WORDS>::try_from_shared_vec(std::vec![0u8; 64]).unwrap();
+      let (before, _) = global_alloc_counts();
+      Chunk::truncate(&mut trunc, 63);
+      let (after, _) = global_alloc_counts();
+      assert_eq!(
+        after - before,
+        1,
+        "exact-capacity two-word handle should promote on its first 1-byte truncate"
+      );
+      assert_zero_global_allocs(|| Chunk::truncate(&mut trunc, 62));
+      assert_eq!(trunc.remaining(), 62);
+
+      // Exact-capacity unadvanced two-word `VecMut::try_freeze` allocates no header on freeze
+      // and promotes on its first 1-byte cursor change.
+      let mut exact_mut = BytesMutN::<TWO_WORDS>::with_capacity(64);
+      exact_mut.extend_from_slice(&[0u8; 64]);
+      let (before_freeze, _) = global_alloc_counts();
+      let mut frozen_exact = exact_mut.try_freeze().unwrap();
+      let (after_freeze, _) = global_alloc_counts();
+      assert_eq!(after_freeze, before_freeze);
+      let (before_adv, _) = global_alloc_counts();
+      Chunk::advance(&mut frozen_exact, 1);
+      let (after_adv, _) = global_alloc_counts();
+      assert_eq!(after_adv - before_adv, 1);
+
+      // Spare-capacity two-word `VecMut::try_freeze` places its header during freeze, so
+      // subsequent cursor changes allocate nothing.
+      let mut spare_mut = BytesMutN::<TWO_WORDS>::with_capacity(128);
+      spare_mut.extend_from_slice(&[0u8; 64]);
+      let mut frozen_spare = spare_mut.try_freeze().unwrap();
+      assert_zero_global_allocs(|| {
+        Chunk::advance(&mut frozen_spare, 1);
+        Chunk::truncate(&mut frozen_spare, 62);
+      });
+      assert_eq!(frozen_spare.remaining(), 62);
+
+      // Control: four-word exact-capacity `Bytes` allocates nothing on 1-byte cursor changes.
+      let mut wide = Bytes::from(std::vec![0u8; 64]);
+      assert_zero_global_allocs(|| {
+        Chunk::advance(&mut wide, 1);
+        Chunk::truncate(&mut wide, 62);
+      });
+      assert_eq!(wide.remaining(), 62);
+    }
+
     #[test]
     fn packvec_0_2_empty_chunk_over_default_custom_allocator() {
       let reqs_before = DefaultTestAlloc::requests();

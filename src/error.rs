@@ -185,6 +185,9 @@ impl TrySegmentError {
   }
 
   /// Returns the end index of the requested range (exclusive).
+  ///
+  /// When an inclusive range ends at `usize::MAX`, the normalized exclusive end saturates at
+  /// `usize::MAX`.
   #[inline]
   pub const fn end(&self) -> usize {
     self.end
@@ -198,7 +201,8 @@ impl TrySegmentError {
 
   /// Returns the length of the requested range.
   ///
-  /// Returns 0 if start > end (invalid range).
+  /// Returns 0 if `start > end` (invalid range). When an inclusive range ends at `usize::MAX`,
+  /// this count is short by one because the normalized exclusive end saturates at `usize::MAX`.
   #[inline]
   pub const fn requested(&self) -> usize {
     self.end.saturating_sub(self.start)
@@ -213,7 +217,8 @@ impl TrySegmentError {
   /// Returns how many bytes the range extends beyond the buffer.
   ///
   /// Returns 0 if the range doesn't extend beyond the buffer
-  /// (e.g., when the error is due to start > end).
+  /// (e.g., when the error is due to `start > end`). When an inclusive range ends at `usize::MAX`,
+  /// this count is short by one because the normalized exclusive end saturates at `usize::MAX`.
   #[inline]
   pub const fn overflow(&self) -> usize {
     self.end.saturating_sub(self.available)
@@ -547,6 +552,18 @@ impl From<TryPutAtError> for std::io::Error {
   }
 }
 
+// Core-only builds store `&'static str` in `Other`, whereas another dependency in the graph can
+// unify `varing/alloc` and turn `varing`'s `Other` payload into `Cow<'static, str>`. Downcasting
+// through `Any` accepts either payload without referencing `alloc`.
+#[cfg(not(any(feature = "std", feature = "alloc")))]
+#[inline]
+fn core_varint_other_message(msg: &dyn core::any::Any) -> &'static str {
+  match msg.downcast_ref::<&'static str>() {
+    Some(&text) => text,
+    None => "varint error message requires the `alloc` feature",
+  }
+}
+
 /// An error that occurs when trying to put type in LEB128 format at a specific offset in the buffer.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -596,6 +613,9 @@ impl EncodeVarintAtError {
       EncodeVarintError::InsufficientSpace(e) => {
         Self::insufficient_space(e.requested(), e.available(), offset)
       }
+      #[cfg(not(any(feature = "std", feature = "alloc")))]
+      EncodeVarintError::Other(msg) => Self::Other(core_varint_other_message(&msg)),
+      #[cfg(any(feature = "std", feature = "alloc"))]
       EncodeVarintError::Other(msg) => Self::Other(msg),
       _ => Self::other("unknown error"),
     }
@@ -699,6 +719,9 @@ impl DecodeVarintAtError {
         None => Self::insufficient_data(e.available(), offset),
       },
       DecodeVarintError::Overflow => Self::Overflow,
+      #[cfg(not(any(feature = "std", feature = "alloc")))]
+      DecodeVarintError::Other(msg) => Self::other(core_varint_other_message(&msg)),
+      #[cfg(any(feature = "std", feature = "alloc"))]
       DecodeVarintError::Other(msg) => Self::other(msg),
       _ => Self::other("unknown error"),
     }
@@ -1171,5 +1194,24 @@ mod tests {
         }
       }
     }
+  }
+
+  #[test]
+  fn varint_other_error_conversion_preserves_static_message() {
+    let enc = EncodeVarintAtError::from_varint_error(EncodeVarintError::other("custom"), 3);
+    assert_eq!(enc, EncodeVarintAtError::other("custom"));
+
+    let dec = DecodeVarintAtError::from_varint_error(DecodeVarintError::other("custom"), 3);
+    assert_eq!(dec, DecodeVarintAtError::other("custom"));
+  }
+
+  #[cfg(not(any(feature = "std", feature = "alloc")))]
+  #[test]
+  fn core_varint_other_message_falls_back_for_non_static_str() {
+    assert_eq!(core_varint_other_message(&"custom"), "custom");
+    assert_eq!(
+      core_varint_other_message(&0u8),
+      "varint error message requires the `alloc` feature"
+    );
   }
 }
