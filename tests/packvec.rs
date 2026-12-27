@@ -1160,13 +1160,13 @@ mod custom_allocator_tests {
       arena.assert_clean();
     }
 
-    #[cfg(any(target_pointer_width = "64", target_pointer_width = "32"))]
+    #[cfg(all(
+      any(target_pointer_width = "64", target_pointer_width = "32"),
+      target_has_atomic = "ptr",
+      not(packvec_no_atomic)
+    ))]
     #[test]
     fn packvec_0_2_two_word_cursor_change_promotes_while_wide_handle_does_not() {
-      if !has_shared_ownership() {
-        return;
-      }
-
       #[cfg(target_pointer_width = "64")]
       const TWO_WORDS: usize = 16;
       #[cfg(target_pointer_width = "32")]
