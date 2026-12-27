@@ -55,20 +55,23 @@ buffo = "0.9"
 | `smol_bytes_02` | No | Enable integration with `smol-bytes` 0.2.x |
 | `packvec_0_1`   | No | Enable integration with `packvec` 0.1.x    |
 | `packvec_0_2`   | No | Enable integration with `packvec` 0.2.x over any allocator `A` (requires Rust 1.100+) |
+| `packvec_0_3`   | No | Enable integration with `packvec` 0.3.x over any allocator `A` (requires Rust 1.100+) |
 
-`smol_bytes_01`, `smol_bytes_02`, `packvec_0_1`, and `packvec_0_2` can be
-enabled together. The existing `to_smol_bytes` / `to_smol_bytes_mut`
-conversions return the 0.1 types, `to_smol_bytes_02` / `to_smol_bytes_mut_02`
-return the 0.2 types, `to_packvec` / `to_packvec_mut` return the `packvec` 0.1
-types, and `to_packvec_0_2` / `to_packvec_mut_0_2` return the `packvec` 0.2
-types. With `allocator_api`, fallible allocator-accepting twins (`to_vec_in`,
-and with `packvec_0_2`, `to_packvec_0_2_in` / `to_packvec_mut_0_2_in`) allocate
-into a caller-provided allocator and return an error on refusal instead of
-aborting.
+`smol_bytes_01`, `smol_bytes_02`, `packvec_0_1`, `packvec_0_2`, and
+`packvec_0_3` can be enabled together. The existing `to_smol_bytes` /
+`to_smol_bytes_mut` conversions return the 0.1 types, `to_smol_bytes_02` /
+`to_smol_bytes_mut_02` return the 0.2 types, `to_packvec` / `to_packvec_mut`
+return the `packvec` 0.1 types, `to_packvec_0_2` / `to_packvec_mut_0_2` return
+the `packvec` 0.2 types, and `to_packvec_0_3` / `to_packvec_mut_0_3` return the
+`packvec` 0.3 types. With `allocator_api`, fallible allocator-accepting twins
+(`to_vec_in`, with `packvec_0_2`, `to_packvec_0_2_in` /
+`to_packvec_mut_0_2_in`, and with `packvec_0_3`, `to_packvec_0_3_in` /
+`to_packvec_mut_0_3_in`) allocate into a caller-provided allocator and return
+an error on refusal instead of aborting.
 
-buffo 0.9 requires Rust 1.95 or newer. The optional `allocator_api` and
-`packvec_0_2` features are documented MSRV exceptions requiring Rust 1.100 or
-newer.
+buffo 0.9 requires Rust 1.95 or newer. The optional `allocator_api`,
+`packvec_0_2`, and `packvec_0_3` features are documented MSRV exceptions
+requiring Rust 1.100 or newer.
 
 ## Alternatives
 

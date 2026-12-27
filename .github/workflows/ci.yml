@@ -61,11 +61,13 @@ jobs:
         cargo check --lib --no-default-features --features alloc,std,bytes_1,smol_bytes_01,smol_bytes_02,packvec_0_1
     - name: Install Rust 1.100
       uses: dtolnay/rust-toolchain@1.100
-    - name: Check Rust 1.100 exception features (allocator_api, packvec_0_2)
+    - name: Check Rust 1.100 exception features (allocator_api, packvec_0_2, packvec_0_3)
       run: |
         cargo check --lib --no-default-features --features allocator_api
         cargo check --lib --no-default-features --features packvec_0_2
         cargo check --lib --no-default-features --features alloc,allocator_api,packvec_0_2
+        cargo check --lib --no-default-features --features packvec_0_3
+        cargo check --lib --no-default-features --features alloc,allocator_api,packvec_0_3
         cargo check --lib --all-features
         cargo test --all-features
 
@@ -92,7 +94,9 @@ jobs:
         cargo check --lib --target ${{ matrix.target }} --no-default-features --features packvec_0_1
         cargo check --lib --target ${{ matrix.target }} --no-default-features --features packvec_0_2
         cargo check --lib --target ${{ matrix.target }} --no-default-features --features allocator_api,packvec_0_2
-        cargo check --lib --target ${{ matrix.target }} --no-default-features --features alloc,packvec_0_1,packvec_0_2,allocator_api
+        cargo check --lib --target ${{ matrix.target }} --no-default-features --features packvec_0_3
+        cargo check --lib --target ${{ matrix.target }} --no-default-features --features allocator_api,packvec_0_3
+        cargo check --lib --target ${{ matrix.target }} --no-default-features --features alloc,packvec_0_1,packvec_0_2,packvec_0_3,allocator_api
     - name: Check extra-platforms on single-core Cortex-M0
       if: matrix.target == 'thumbv6m-none-eabi'
       env:
@@ -100,6 +104,7 @@ jobs:
       run: |
         cargo check --lib --target ${{ matrix.target }} --no-default-features --features alloc,packvec_0_1,packvec_0_1/extra-platforms
         cargo check --lib --target ${{ matrix.target }} --no-default-features --features alloc,allocator_api,packvec_0_2,packvec_0_2/extra-platforms
+        cargo check --lib --target ${{ matrix.target }} --no-default-features --features alloc,allocator_api,packvec_0_3,packvec_0_3/extra-platforms
 
   miri:
     name: miri
@@ -114,6 +119,7 @@ jobs:
       run: |
         cargo +nightly miri test --all-features --test packvec
         cargo +nightly miri test --no-default-features --features alloc,allocator_api,packvec_0_2 --test packvec
+        cargo +nightly miri test --no-default-features --features alloc,allocator_api,packvec_0_3 --test packvec
         cargo +nightly miri test --lib --all-features
 
   semver:
@@ -272,8 +278,9 @@ jobs:
       run: |
         cargo test --no-default-features --features alloc,packvec_0_1 --test packvec
         cargo test --no-default-features --features alloc,allocator_api,packvec_0_2 --test packvec
-        cargo test --no-default-features --features alloc,allocator_api,packvec_0_1,packvec_0_2 --test packvec
-        cargo test --no-default-features --features std,allocator_api,packvec_0_1,packvec_0_2 --test packvec
+        cargo test --no-default-features --features alloc,allocator_api,packvec_0_3 --test packvec
+        cargo test --no-default-features --features alloc,allocator_api,packvec_0_1,packvec_0_2,packvec_0_3 --test packvec
+        cargo test --no-default-features --features std,allocator_api,packvec_0_1,packvec_0_2,packvec_0_3 --test packvec
         cargo test --lib --all-features
   coverage:
     name: coverage
