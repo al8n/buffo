@@ -1205,6 +1205,79 @@ mod custom_allocator_tests {
     }
 
     #[test]
+    fn packvec_0_2_to_packvec_never_asks_custom_allocator() {
+      let arena = CountingArena::new();
+      let short_payload = b"short-inline";
+      let long_payload: [u8; 128] = core::array::from_fn(|i| (i as u8).wrapping_mul(3));
+      static STATIC_BYTES: [u8; 64] = [0x3Cu8; 64];
+
+      // Refuse every request from the custom allocator right away for static and inline handles.
+      arena.refuse_after(Some(0));
+      let static_handle = Bytes::from_static_in(&STATIC_BYTES, &arena);
+      let static_default = static_handle.to_packvec_0_2();
+      assert_eq!(static_default.as_slice(), &STATIC_BYTES);
+      assert!(core::ptr::eq(
+        static_handle.as_ptr(),
+        static_default.as_ptr()
+      ));
+      assert_eq!(arena.requests(), 0);
+
+      let inline_handle = Bytes::try_copy_from_slice_in(short_payload, &arena).unwrap();
+      let inline_default = inline_handle.to_packvec_0_2();
+      assert_eq!(inline_default.as_slice(), short_payload);
+      assert_eq!(arena.requests(), 0);
+      arena.refuse_after(None);
+      arena.assert_clean();
+
+      // Heap handles over a custom allocator: refuse EVERY subsequent request once built.
+      // `to_packvec_0_2` delegates to `Vec::to_default_bytes`, so the custom allocator is never
+      // asked even once (including for an unshared adopted `Vec` over a custom allocator).
+      #[cfg(all(target_has_atomic = "ptr", not(packvec_no_atomic)))]
+      {
+        let heap_handle = Bytes::try_copy_from_slice_in(&long_payload, &arena).unwrap();
+        let reqs_before = arena.requests();
+        assert!(reqs_before >= 1);
+        arena.refuse_after(Some(0));
+
+        let default_copy = heap_handle.to_packvec_0_2();
+        assert_eq!(default_copy.as_slice(), &long_payload);
+        assert_eq!(
+          arena.requests(),
+          reqs_before,
+          "to_packvec_0_2 must never ask the custom allocator"
+        );
+        drop(heap_handle);
+        arena.refuse_after(None);
+        arena.assert_clean();
+        assert_eq!(default_copy.as_slice(), &long_payload);
+        drop(default_copy);
+
+        // Refusing custom allocator (`&CountingArena` with `refuse_after(Some(0))`) holding a
+        // heap `Vec` built by `try_from_vec`: `to_packvec_0_2` must still never ask `&arena`.
+        let mut backing = std::vec::Vec::new_in(&arena);
+        backing.try_reserve_exact(long_payload.len()).unwrap();
+        backing.extend_from_slice(&long_payload);
+        let adopted = Bytes::try_from_vec(backing).unwrap();
+        let reqs_before_adopted = arena.requests();
+        arena.refuse_after(Some(0));
+        let copied = adopted.to_packvec_0_2();
+        assert_eq!(copied.as_slice(), &long_payload);
+        assert_eq!(
+          arena.requests(),
+          reqs_before_adopted,
+          "to_packvec_0_2 must never ask a custom allocator on an adopted Vec"
+        );
+        drop((adopted, copied));
+        arena.refuse_after(None);
+        arena.assert_clean();
+      }
+      #[cfg(any(not(target_has_atomic = "ptr"), packvec_no_atomic))]
+      {
+        let _ = long_payload;
+      }
+    }
+
+    #[test]
     fn packvec_0_2_vec_mut_over_borrowed_arena_never_touches_global() {
       let arena = CountingArena::new();
       let payload: [u8; 128] = core::array::from_fn(|i| (i as u8).wrapping_add(7));

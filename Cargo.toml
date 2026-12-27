@@ -35,7 +35,7 @@ bytes_1 = { package = "bytes", version = "1.9", default-features = false, option
 smol_bytes_01 = { package = "smol-bytes", version = "0.1", default-features = false, optional = true }
 smol_bytes_02 = { package = "smol-bytes", version = "0.2", default-features = false, optional = true }
 packvec_0_1 = { package = "packvec", version = "0.1", default-features = false, optional = true }
-packvec_0_2 = { package = "packvec", version = "0.2", default-features = false, optional = true }
+packvec_0_2 = { package = "packvec", version = "0.2.1", default-features = false, optional = true }
 packvec_0_3 = { package = "packvec", git = "https://github.com/al8n/packvec", rev = "06f9ae83c7e278a99f0a41b084ad440ea2ba8d32", default-features = false, optional = true }
 
 [dev-dependencies]
