@@ -9,7 +9,7 @@
 )]
 #![allow(
   clippy::incompatible_msrv,
-  reason = "optional allocator_api and packvec_0_2 features are documented Rust 1.100 MSRV exceptions"
+  reason = "optional allocator_api, packvec_0_2, and packvec_0_3 features are documented Rust 1.100 MSRV exceptions"
 )]
 
 use core::{
