@@ -1,5 +1,9 @@
 # UNRELEASED
 
+# RELEASED
+
+## 0.9.3 (Dec 28th, 2026)
+
 ### Fixed
 
 - `Peeker::split_to` and `Peeker::split_off` (and their `*_checked`/`try_*` twins) now obtain the
@@ -16,8 +20,6 @@
   `TrySegmentError` saturation at `usize::MAX` inclusive, `packvec` `Vec` promotion on cursor vs.
   sharing operations, `to_packvec`/`to_packvec_0_2` sharing scope and custom zero-sized allocator
   behavior, and custom-owner `Drop` panics in `Chunk::truncate`.
-
-# RELEASED
 
 ## 0.9.2 (Dec 25th, 2026)
 
