@@ -2013,6 +2013,10 @@ pub trait ChunkMutExt: ChunkMut {
   /// Returns `Ok(bytes_written)` on success, or `Err(EncodeVarintError)` if there's
   /// insufficient space or an encoding error occurs.
   ///
+  /// Nothing is written to the destination when there is insufficient space. If the
+  /// encoder itself returns another error from [`Varint::encode`], it may leave bytes
+  /// written before returning that error.
+  ///
   /// # Examples
   ///
   /// ```rust
@@ -2028,12 +2032,9 @@ pub trait ChunkMutExt: ChunkMut {
   where
     V: Varint,
   {
-    // Pre-flight the exact encoded length. `V::encode` writes continuation bytes
-    // as it iterates and only reports `InsufficientSpace` *after* a partial write,
-    // which would clobber the destination. `encoded_len()` is exact, so if the
-    // value fits we `encode` (guaranteed to fully succeed); otherwise we report
-    // the error without touching the buffer, keeping this all-or-error like every
-    // other fallible writer here.
+    // Pre-flight `encoded_len()` so insufficient space is rejected before calling
+    // `V::encode`, leaving the destination untouched when space is too small. A
+    // `Varint` implementation's own encoding error may still leave bytes behind.
     let needed = value.encoded_len();
     let dest = self.buffer_mut();
     if needed.get() > dest.len() {
@@ -2049,6 +2050,10 @@ pub trait ChunkMutExt: ChunkMut {
   ///
   /// Returns `Ok(bytes_written)` on success, or `Err(EncodeVarintAtError)` if the offset
   /// is out of bounds, there's insufficient space, or an encoding error occurs.
+  ///
+  /// Nothing is written to the destination when `offset` is out of bounds or there is
+  /// insufficient space. If the encoder itself returns another error from [`Varint::encode`],
+  /// it may leave bytes written before returning that error.
   ///
   /// # Errors
   ///
@@ -2090,10 +2095,9 @@ pub trait ChunkMutExt: ChunkMut {
       return Err(EncodeVarintAtError::out_of_bounds(offset, remaining));
     }
 
-    // Pre-flight the exact encoded length. `V::encode` writes continuation bytes
-    // as it iterates and only reports `InsufficientSpace` *after* a partial write,
-    // which would clobber the destination. Check up front so the buffer is left
-    // untouched on error (all-or-error).
+    // Pre-flight `encoded_len()` so insufficient space is rejected before calling
+    // `V::encode`, leaving the destination untouched when space is too small. A
+    // `Varint` implementation's own encoding error may still leave bytes behind.
     let needed = value.encoded_len();
     let available = remaining - offset;
     if needed.get() > available {
@@ -2121,6 +2125,10 @@ pub trait ChunkMutExt: ChunkMut {
   /// Returns `Ok(bytes_written)` on success, or `Err(EncodeVarintError)` if there's
   /// insufficient space or an encoding error occurs.
   ///
+  /// Nothing is written to the destination when there is insufficient space. If the
+  /// encoder itself returns another error from [`Varint::encode`], it may leave bytes
+  /// written before returning that error (the write cursor remains unchanged).
+  ///
   /// # Examples
   ///
   /// ```rust
@@ -2138,10 +2146,10 @@ pub trait ChunkMutExt: ChunkMut {
   where
     V: Varint,
   {
-    // Pre-flight the exact encoded length. `V::encode` writes continuation bytes
-    // as it iterates and only reports `InsufficientSpace` *after* a partial write,
-    // which would clobber the destination (and still leave the cursor unmoved).
-    // Only `encode` (then advance) once we know the value fits — all-or-error.
+    // Pre-flight `encoded_len()` so insufficient space is rejected before calling
+    // `V::encode`, leaving the destination untouched when space is too small. A
+    // `Varint` implementation's own encoding error may still leave bytes behind
+    // (with the write cursor unchanged).
     let needed = value.encoded_len();
     let remaining = self.remaining_mut();
     if needed.get() > remaining {

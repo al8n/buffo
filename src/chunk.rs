@@ -750,8 +750,13 @@ pub trait EmptyChunk {
 ///   (e.g., from `copy_from_slice_in`, `from_owner_in`, or freezing a mutable handle of three words
 ///   or more), `segment`, `split_off*`, `split_to*`, `advance`, and `truncate` allocate nothing.
 ///   If constructed from an exact-capacity `std::vec::Vec` with a zero-sized, drop-free allocator
-///   (such as `Global`), or from a direct `Arc<[u8]>` whose hidden ends exceed compact counts, the
-///   first split, segment, advance, or truncate can allocate a small owner block and abort on OOM.
+///   (such as `Global`), an operation that creates another handle (`segment`, `split_off*`,
+///   `split_to*`) promotes it into a small owner block on first use, while cursor-only changes
+///   (`advance`, `truncate`) allocate nothing while their hidden ends fit in the descriptor's
+///   compact counts and promote once those counts overflow (as does a direct `Arc<[u8]>`),
+///   except for two-word handles, which promote on their first cursor change (`advance` with
+///   `count > 0`, or `truncate` to a shorter non-zero length).
+///   Refused memory aborts on OOM.
 /// - **`packvec` `VecMut<u8, S>` / `VecMut<u8, S, A>` (`BytesMut` / `BytesMutN`)**: `advance` and
 ///   `truncate` never allocate, and boundary splits (`at == 0` or `at == remaining()`)
 ///   short-circuit without allocating. An interior split (`0 < at < remaining()`) of a heap-backed
@@ -759,12 +764,17 @@ pub trait EmptyChunk {
 ///   blocks on the first split of an exclusive window, one thereafter) when shared ownership is
 ///   enabled, or copies the smaller side into a new buffer without shared ownership; `segment` /
 ///   `try_segment` copies the subslice into an independent buffer. In all of these cases, refused
-///   memory aborts the process. To split without that risk, freeze the mutable buffer once with
-///   `try_freeze` and split the resulting immutable `Vec`.
+///   memory aborts the process. For handles of three words or more, freezing the mutable buffer
+///   once with `try_freeze` removes that allocation risk from subsequent splits; an
+///   exact-capacity, unadvanced two-word `Global` handle freezes without a shared header and
+///   allocates one on its first split, `segment`, or cursor change (`advance` with `count > 0`,
+///   or `truncate` to a shorter non-zero length), while one with spare capacity or a non-zero
+///   start places its shared header during `try_freeze`.
 /// - **`packvec` `LocalVec<u8, S>` / `LocalVec<u8, S, A>`**: handles backed by a managed owner or
 ///   adopted vector never allocate on `segment`, `split_*`, `advance`, or `truncate`. A handle
-///   directly wrapping an `Rc<[u8]>` allocates a shared metadata `Rc` once if hidden ends exceed
-///   the compact counts, and aborts on OOM if refused.
+///   directly wrapping an `Rc<[u8]>` allocates a metadata `Rc` for each half whose hidden ends
+///   exceed the compact counts (up to two allocations on a single `split_off*` or `split_to*` when
+///   both halves overflow), and aborts on OOM if refused.
 /// - **Infallible copy conversions** (`to_vec`, `to_bytes`, `to_bytes_mut`, `to_smol_bytes*`,
 ///   `to_packvec*`): allocate on the global allocator unless an implementation shares storage
 ///   without copying, and abort on OOM. With the `allocator_api` feature enabled, use the fallible
@@ -1032,7 +1042,11 @@ pub trait Chunk {
   /// Shortens the buffer to the specified length, keeping the first `len` bytes.
   ///
   /// If `len` is greater than the buffer's current available bytes, this has no effect.
-  /// This operation cannot fail and will never panic.
+  /// This operation cannot fail and does not panic on its own, though releasing the last handle
+  /// to a custom owner (for example via `bytes::Bytes::from_owner` or
+  /// `packvec::Bytes::from_owner`) runs that owner's `Drop` implementation and will propagate any
+  /// panic it raises. See [`Chunk#allocation-and-out-of-memory-behavior`] for OOM behavior on
+  /// handles that promote on overflow.
   ///
   /// # Examples
   ///
@@ -1942,8 +1956,9 @@ pub trait Chunk {
   /// Converts the read buffer to a packvec 0.1 [`Bytes`](::packvec_0_1::Bytes) instance.
   ///
   /// Creates a new `Bytes` instance containing a copy of all available bytes in the buffer.
-  /// Implementations backed by `packvec` share static and heap storage without copying.
-  /// The original buffer remains unchanged.
+  /// Implementations on immutable `packvec` 0.1 `Vec<u8, S>` (`Bytes` / `BytesN`) share static
+  /// and heap storage without copying; mutable (`VecMut`) and thread-local (`LocalVec`) buffers
+  /// copy into a new `Bytes`. The original buffer remains unchanged.
   ///
   /// # Panics
   ///
@@ -1987,10 +2002,12 @@ pub trait Chunk {
   /// on the global allocator.
   ///
   /// Creates a new `Bytes` instance containing a copy of all available bytes in the buffer.
-  /// Implementations backed by `packvec` 0.2 share static storage without copying over every
-  /// allocator, and share heap storage without copying over the default (`Global`) allocator;
-  /// heap handles over any other allocator are copied into `Global`. The original buffer
-  /// remains unchanged.
+  /// Implementations on immutable `packvec` 0.2 `Vec<u8, S, A>` (`Bytes` / `BytesN`) share static
+  /// storage without copying over every allocator, and share heap storage without copying over
+  /// the default (`Global`) allocator; heap handles over any other allocator, as well as mutable
+  /// (`VecMut`) and thread-local (`LocalVec`) buffers, are copied into `Global`. Over another
+  /// allocator that has no size and no destructor, it may ask that allocator once;
+  /// `to_packvec_0_2_in` does not. The original buffer remains unchanged.
   ///
   /// Requires Rust 1.100 or newer (optional `packvec_0_2` feature).
   ///
@@ -4112,9 +4129,9 @@ impl_packvec_chunk!(
     out.extend_from_slice(sub);
     out
   },
-  vec_chunk_doc = "Splitting or segmenting an already-shared or static handle allocates nothing. On an exact-capacity adopted `Vec` or a direct `Arc` whose hidden ends exceed compact counts, the first split, segment, advance, or truncate promotes the owner into a small shared block and aborts on OOM.",
+  vec_chunk_doc = "Splitting or segmenting an already-shared or static handle allocates nothing. On an exact-capacity adopted `Vec`, an operation that creates another handle (`segment`, `split_off*`, `split_to*`) promotes the owner into a small shared block on first use, while cursor-only changes (`advance`, `truncate`) allocate nothing until hidden ends overflow compact counts (as for a direct `Arc`), except for two-word handles, which promote on their first cursor change (`advance` with `count > 0`, or `truncate` to a shorter non-zero length); refused memory aborts on OOM.",
   vec_mut_chunk_doc = "`advance` and `truncate` never allocate, and boundary splits (`at == 0` or `at == remaining()`) short-circuit without allocating. Interior splits (`split_off*`, `split_to*`) on a heap-backed buffer allocate a small window block per half (or copy the smaller side without shared ownership) and `segment`/`try_segment` copies into an independent buffer; refused memory aborts the process even in `*_checked`/`try_*`.",
-  local_vec_chunk_doc = "Handles backed by a custom owner never allocate on `segment`, `split_*`, `advance`, or `truncate`. A direct `Rc` handle allocates a shared metadata `Rc` once if hidden ends exceed compact counts and aborts on OOM if refused.",
+  local_vec_chunk_doc = "Handles backed by a custom owner never allocate on `segment`, `split_*`, `advance`, or `truncate`. A direct `Rc` handle allocates a metadata `Rc` for each half whose hidden ends exceed compact counts (up to two allocations on a split when both halves overflow) and aborts on OOM if refused.",
 );
 
 #[cfg(feature = "packvec_0_2")]
@@ -4137,9 +4154,9 @@ impl_packvec_chunk!(
     out.extend_from_slice(sub);
     out
   },
-  vec_chunk_doc = "Works over every allocator `A` (no `A: Clone` bound). Splitting or segmenting an already-shared or static handle allocates nothing. On an exact-capacity adopted `Vec` whose allocator has zero size and no destructor (such as `Global`), or a direct `Arc` whose hidden ends exceed compact counts, the first split, segment, advance, or truncate promotes the owner into a small shared block and aborts on OOM.",
-  vec_mut_chunk_doc = "Works over every cloneable allocator `A`. `advance` and `truncate` never allocate, and boundary splits (`at == 0` or `at == remaining()`) short-circuit without allocating. Interior splits (`split_off*`, `split_to*`) on a heap-backed buffer allocate a small window block per half from `A` (two blocks on the first split of an exclusive window, one thereafter) when shared ownership is enabled, or copy the smaller side into `A` without shared ownership; `segment`/`try_segment` copies into an independent buffer in `A`. Refused memory aborts the process even in `*_checked`/`try_*`. To split without that risk, freeze the buffer once with `try_freeze` and split the resulting immutable `Vec`.",
-  local_vec_chunk_doc = "Works over every allocator `A` (no `A: Clone` bound). Handles backed by a managed owner or adopted `Vec<u8, A>` never allocate on `segment`, `split_*`, `advance`, or `truncate`. A direct `Rc` handle allocates a shared metadata `Rc` once if hidden ends exceed compact counts and aborts on OOM if refused.",
+  vec_chunk_doc = "Works over every allocator `A` (no `A: Clone` bound). Splitting or segmenting an already-shared or static handle allocates nothing. On an exact-capacity adopted `Vec` whose allocator has zero size and no destructor (such as `Global`), an operation that creates another handle (`segment`, `split_off*`, `split_to*`) promotes the owner into a small shared block on first use, while cursor-only changes (`advance`, `truncate`) allocate nothing until hidden ends overflow compact counts (as for a direct `Arc`), except for two-word handles, which promote on their first cursor change (`advance` with `count > 0`, or `truncate` to a shorter non-zero length); refused memory aborts on OOM.",
+  vec_mut_chunk_doc = "Works over every cloneable allocator `A`. `advance` and `truncate` never allocate, and boundary splits (`at == 0` or `at == remaining()`) short-circuit without allocating. Interior splits (`split_off*`, `split_to*`) on a heap-backed buffer allocate a small window block per half from `A` (two blocks on the first split of an exclusive window, one thereafter) when shared ownership is enabled, or copy the smaller side into `A` without shared ownership; `segment`/`try_segment` copies into an independent buffer in `A`. Refused memory aborts the process even in `*_checked`/`try_*`. For handles of three words or more, freezing the buffer once with `try_freeze` removes that allocation risk from subsequent splits; an exact-capacity, unadvanced two-word `Global` handle freezes without a shared header and allocates one on its first split, `segment`, or cursor change (`advance` with `count > 0`, or `truncate` to a shorter non-zero length), while one with spare capacity or a non-zero start places its shared header during `try_freeze`.",
+  local_vec_chunk_doc = "Works over every allocator `A` (no `A: Clone` bound). Handles backed by a managed owner or adopted `Vec<u8, A>` never allocate on `segment`, `split_*`, `advance`, or `truncate`. A direct `Rc` handle allocates a metadata `Rc` for each half whose hidden ends exceed compact counts (up to two allocations on a split when both halves overflow) and aborts on OOM if refused.",
 );
 
 const _: () = {
