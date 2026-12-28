@@ -1,6 +1,6 @@
 [package]
 name = "buffo"
-version = "0.9.3"
+version = "0.9.4"
 edition = "2021"
 repository = "https://github.com/al8n/buffo"
 homepage = "https://github.com/al8n/buffo"
@@ -36,7 +36,7 @@ smol_bytes_01 = { package = "smol-bytes", version = "0.1", default-features = fa
 smol_bytes_02 = { package = "smol-bytes", version = "0.2", default-features = false, optional = true }
 packvec_0_1 = { package = "packvec", version = "0.1", default-features = false, optional = true }
 packvec_0_2 = { package = "packvec", version = "0.2.1", default-features = false, optional = true }
-packvec_0_3 = { package = "packvec", git = "https://github.com/al8n/packvec", rev = "06f9ae83c7e278a99f0a41b084ad440ea2ba8d32", default-features = false, optional = true }
+packvec_0_3 = { package = "packvec", version = "0.3", default-features = false, optional = true }
 
 [dev-dependencies]
 criterion = "0.8"

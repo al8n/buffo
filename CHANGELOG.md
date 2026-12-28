@@ -1,5 +1,9 @@
 # UNRELEASED
 
+# RELEASED
+
+## 0.9.4 (Dec 28th, 2026)
+
 ### Added
 
 - Optional `packvec_0_3` feature (documented MSRV exception: requires Rust 1.100+, while crate
@@ -19,8 +23,6 @@
 - Raised the `packvec_0_2` dependency floor to `packvec` 0.2.1 and updated `Chunk::to_packvec_0_2`
   on `packvec::Vec<u8, S, A>` to delegate to `Vec::to_default_bytes`, so a custom allocator is
   never asked for memory.
-
-# RELEASED
 
 ## 0.9.3 (Dec 28th, 2026)
 
