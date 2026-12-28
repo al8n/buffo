@@ -2,6 +2,28 @@
 
 # RELEASED
 
+## 0.9.4 (Dec 28th, 2026)
+
+### Added
+
+- Optional `packvec_0_3` feature (documented MSRV exception: requires Rust 1.100+, while crate
+  MSRV stays 1.95) integrating [`packvec`](https://crates.io/crates/packvec) 0.3 alongside
+  `packvec_0_1` and `packvec_0_2`: `Chunk` and `EmptyChunk` for `packvec::Vec<u8, S, A>` (using
+  `Vec::blank()`, requiring no `A: Default` bound) and `packvec::VecMut<u8, S, A>` across `core`,
+  `alloc`, and `std` tiers, and `Chunk` for `packvec::LocalVec<u8, S, A>` under `alloc`/`std`,
+  generic over any allocator `A` with minimal bounds (`A: Clone` only on `VecMut` splits);
+  `Chunk::to_packvec_0_3` (delegating to `Vec::to_default_bytes` on `packvec::Vec<u8, S, A>` so a
+  custom allocator is never asked for memory) and `Chunk::to_packvec_mut_0_3` under `alloc`/`std`;
+  fallible allocator-accepting twins `Chunk::to_packvec_0_3_in` and `Chunk::to_packvec_mut_0_3_in`
+  under `allocator_api`; and total `From<packvec::TryGetError>` conversions for `TryAdvanceError`
+  and `TryReadError`.
+
+### Changed
+
+- Raised the `packvec_0_2` dependency floor to `packvec` 0.2.1 and updated `Chunk::to_packvec_0_2`
+  on `packvec::Vec<u8, S, A>` to delegate to `Vec::to_default_bytes`, so a custom allocator is
+  never asked for memory.
+
 ## 0.9.3 (Dec 28th, 2026)
 
 ### Fixed

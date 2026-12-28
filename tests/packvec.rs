@@ -1,22 +1,34 @@
-// Integration tests for the optional `packvec` 0.1 and 0.2 integrations, covering the core,
+// Integration tests for the optional `packvec` 0.1, 0.2, and 0.3 integrations, covering the core,
 // alloc, and std feature tiers, coexistence between versions and other optional buffer features,
 // `dyn Chunk` object safety, and `allocator_api` support.
 
 #[cfg(all(
-  any(feature = "allocator_api", feature = "packvec_0_2"),
+  any(
+    feature = "allocator_api",
+    feature = "packvec_0_2",
+    feature = "packvec_0_3"
+  ),
   any(feature = "std", feature = "alloc")
 ))]
 #[path = "support/mod.rs"]
 mod support;
 
 #[cfg(all(
-  any(feature = "allocator_api", feature = "packvec_0_2"),
+  any(
+    feature = "allocator_api",
+    feature = "packvec_0_2",
+    feature = "packvec_0_3"
+  ),
   any(feature = "std", feature = "alloc")
 ))]
 #[global_allocator]
 static TRACKING_GLOBAL: support::TrackingGlobal = support::TrackingGlobal;
 
-#[cfg(any(feature = "packvec_0_1", feature = "packvec_0_2"))]
+#[cfg(any(
+  feature = "packvec_0_1",
+  feature = "packvec_0_2",
+  feature = "packvec_0_3"
+))]
 macro_rules! packvec_version_tests {
   (
     mod_name = $mod_name:ident,
@@ -24,6 +36,7 @@ macro_rules! packvec_version_tests {
     feature = $feature:literal,
     to_packvec = $to_packvec:ident,
     to_packvec_mut = $to_packvec_mut:ident,
+    try_inline_from_slice = $try_inline_from_slice:ident,
   ) => {
     #[cfg(feature = $feature)]
     mod $mod_name {
@@ -346,8 +359,8 @@ macro_rules! packvec_version_tests {
         #[test]
         fn bytes_fixed_reads_core() {
           // 64-byte inline budget fits 16-byte reads inline even on 32-bit targets in pure core.
-          assert_fixed_reads(|src| BytesN::<64>::try_from_slice(src).unwrap());
-          assert_fixed_reads(|src| BytesMutN::<64>::try_from_slice(src).unwrap());
+          assert_fixed_reads(|src| BytesN::<64>::$try_inline_from_slice(src).unwrap());
+          assert_fixed_reads(|src| BytesMutN::<64>::$try_inline_from_slice(src).unwrap());
         }
 
         #[test]
@@ -408,7 +421,7 @@ macro_rules! packvec_version_tests {
           assert_eq!(arr, [10, 20, 30]);
           assert_eq!(buf.buffer(), &[40]);
 
-          let src = BytesMut::try_from_slice(&[1, 2, 3, 4]).unwrap();
+          let src = BytesMut::$try_inline_from_slice(&[1, 2, 3, 4]).unwrap();
           let mut ref_peeker = RefPeeker::new(&src);
           assert_eq!(ref_peeker.read_u16_be(), 0x0102);
           assert_eq!(ref_peeker.buffer(), &[3, 4]);
@@ -422,7 +435,7 @@ macro_rules! packvec_version_tests {
         #[test]
         #[should_panic]
         fn bytes_advance_past_end_panics() {
-          let mut buf = Bytes::try_from_slice(&[1, 2, 3]).unwrap();
+          let mut buf = Bytes::$try_inline_from_slice(&[1, 2, 3]).unwrap();
           buf.advance(5);
         }
 
@@ -441,7 +454,7 @@ macro_rules! packvec_version_tests {
           reason = "intentionally testing inverted range rejection"
         )]
         fn bytes_mut_try_segment_rejects_invalid_ranges() {
-          let buf = BytesMut::try_from_slice(&[1, 2, 3, 4, 5]).unwrap();
+          let buf = BytesMut::$try_inline_from_slice(&[1, 2, 3, 4, 5]).unwrap();
           assert_eq!(buf.try_segment(1..4).unwrap().buffer(), &[2, 3, 4]);
           assert!(buf.try_segment(0..10).is_err());
           assert!(buf.try_segment(3..2).is_err());
@@ -462,7 +475,7 @@ macro_rules! packvec_version_tests {
         fn heap_bytes_zero_copy_to_packvec_and_mut() {
           let data: std::vec::Vec<u8> = (0u8..96).collect();
           if has_shared_ownership() {
-            let mut buf = Bytes::copy_from_slice(&data);
+            let mut buf = Bytes::try_copy_from_slice(&data).unwrap();
             buf.advance(8);
             buf.truncate(64);
 
@@ -476,18 +489,18 @@ macro_rules! packvec_version_tests {
             assert_eq!(buf.as_slice()[0], data[8]);
 
             // Non-default zero budget also shares heap storage without copying.
-            let zero_buf = Vec::<u8, U0>::copy_from_slice(&data);
+            let zero_buf = Vec::<u8, U0>::try_copy_from_slice(&data).unwrap();
             let zero_shared = zero_buf.$to_packvec();
             assert_eq!(zero_shared.as_slice(), data.as_slice());
             assert!(core::ptr::eq(zero_buf.as_ptr(), zero_shared.as_ptr()));
 
             // Non-default wider budget shares heap storage and copies inline storage into `Bytes`.
-            let wide_heap = BytesN::<64>::copy_from_slice(&[0x5Au8; 128]);
+            let wide_heap = BytesN::<64>::try_copy_from_slice(&[0x5Au8; 128]).unwrap();
             let wide_heap_shared = wide_heap.$to_packvec();
             assert_eq!(wide_heap_shared.as_slice(), &[0x5Au8; 128]);
             assert!(core::ptr::eq(wide_heap.as_ptr(), wide_heap_shared.as_ptr()));
 
-            let wide_inline = BytesN::<64>::try_from_slice(&[0x33u8; 40]).unwrap();
+            let wide_inline = BytesN::<64>::$try_inline_from_slice(&[0x33u8; 40]).unwrap();
             let wide_inline_copy = wide_inline.$to_packvec();
             assert_eq!(wide_inline_copy.as_slice(), &[0x33u8; 40]);
           } else {
@@ -639,7 +652,9 @@ macro_rules! packvec_version_tests {
         fn local_vec_fixed_reads_all_primitives() {
           super::core_tests::assert_fixed_reads(|src| LocalVec::from_rc(Rc::from(src)));
           if has_shared_ownership() {
-            super::core_tests::assert_fixed_reads(|src| Vec::<u8, U0>::copy_from_slice(src));
+            super::core_tests::assert_fixed_reads(|src| {
+              Vec::<u8, U0>::try_copy_from_slice(src).unwrap()
+            });
           }
           super::core_tests::assert_fixed_reads(|src| {
             let mut buf = VecMut::<u8, U0>::with_capacity(src.len());
@@ -717,6 +732,7 @@ packvec_version_tests!(
   feature = "packvec_0_1",
   to_packvec = to_packvec,
   to_packvec_mut = to_packvec_mut,
+  try_inline_from_slice = try_from_slice,
 );
 
 #[cfg(feature = "packvec_0_2")]
@@ -726,6 +742,17 @@ packvec_version_tests!(
   feature = "packvec_0_2",
   to_packvec = to_packvec_0_2,
   to_packvec_mut = to_packvec_mut_0_2,
+  try_inline_from_slice = try_from_slice,
+);
+
+#[cfg(feature = "packvec_0_3")]
+packvec_version_tests!(
+  mod_name = packvec_0_3_tests,
+  krate = packvec_0_3,
+  feature = "packvec_0_3",
+  to_packvec = to_packvec_0_3,
+  to_packvec_mut = to_packvec_mut_0_3,
+  try_inline_from_slice = try_inline_from_slice,
 );
 
 #[cfg(all(
@@ -748,6 +775,35 @@ fn packvec_0_1_and_0_2_coexist_together() {
   assert_eq!(v1.to_packvec_mut_0_2().as_slice(), b"both-versions");
   assert_eq!(v2.to_packvec().as_slice(), b"both-versions");
   assert_eq!(v2.to_packvec_mut().as_slice(), b"both-versions");
+}
+
+#[cfg(all(
+  feature = "packvec_0_1",
+  feature = "packvec_0_2",
+  feature = "packvec_0_3",
+  any(feature = "std", feature = "alloc")
+))]
+#[test]
+fn packvec_0_1_0_2_and_0_3_coexist_together() {
+  use buffo::Chunk;
+
+  let src = &b"three-versions"[..];
+  let v1: packvec_0_1::Bytes = src.to_packvec();
+  let v2: packvec_0_2::Bytes = src.to_packvec_0_2();
+  let v3: packvec_0_3::Bytes = src.to_packvec_0_3();
+  assert_eq!(v1.as_slice(), b"three-versions");
+  assert_eq!(v2.as_slice(), b"three-versions");
+  assert_eq!(v3.as_slice(), b"three-versions");
+
+  // Cross-convert across all three versions through `Chunk`.
+  assert_eq!(v1.to_packvec_0_3().as_slice(), b"three-versions");
+  assert_eq!(v1.to_packvec_mut_0_3().as_slice(), b"three-versions");
+  assert_eq!(v2.to_packvec_0_3().as_slice(), b"three-versions");
+  assert_eq!(v2.to_packvec_mut_0_3().as_slice(), b"three-versions");
+  assert_eq!(v3.to_packvec().as_slice(), b"three-versions");
+  assert_eq!(v3.to_packvec_mut().as_slice(), b"three-versions");
+  assert_eq!(v3.to_packvec_0_2().as_slice(), b"three-versions");
+  assert_eq!(v3.to_packvec_mut_0_2().as_slice(), b"three-versions");
 }
 
 mod dyn_chunk_tests {
@@ -784,6 +840,12 @@ mod dyn_chunk_tests {
       assert_eq!(chunk.to_packvec_mut_0_2().as_slice(), b"world");
     }
 
+    #[cfg(all(feature = "packvec_0_3", any(feature = "std", feature = "alloc")))]
+    {
+      assert_eq!(chunk.to_packvec_0_3().as_slice(), b"world");
+      assert_eq!(chunk.to_packvec_mut_0_3().as_slice(), b"world");
+    }
+
     #[cfg(all(feature = "allocator_api", any(feature = "std", feature = "alloc")))]
     {
       let v = Chunk::to_vec_in(&chunk.buffer(), std::alloc::Global).unwrap();
@@ -798,6 +860,20 @@ mod dyn_chunk_tests {
         let pvm = chunk
           .buffer()
           .to_packvec_mut_0_2_in(std::alloc::Global)
+          .unwrap();
+        assert_eq!(pv.as_slice(), b"world");
+        assert_eq!(pvm.as_slice(), b"world");
+      }
+
+      #[cfg(feature = "packvec_0_3")]
+      {
+        let pv = chunk
+          .buffer()
+          .to_packvec_0_3_in(std::alloc::Global)
+          .unwrap();
+        let pvm = chunk
+          .buffer()
+          .to_packvec_mut_0_3_in(std::alloc::Global)
           .unwrap();
         assert_eq!(pv.as_slice(), b"world");
         assert_eq!(pvm.as_slice(), b"world");
@@ -834,16 +910,34 @@ mod dyn_chunk_tests {
       let mut local = packvec_0_2::LocalVec::from_rc(std::rc::Rc::from(&b"hello world"[..]));
       consume_dyn(&mut local);
     }
+
+    #[cfg(feature = "packvec_0_3")]
+    {
+      let mut pv = packvec_0_3::Bytes::from_static(b"hello world");
+      consume_dyn(&mut pv);
+      let mut pvm = packvec_0_3::BytesMut::try_inline_from_slice(b"hello world").unwrap();
+      consume_dyn(&mut pvm);
+    }
+
+    #[cfg(all(feature = "packvec_0_3", any(feature = "std", feature = "alloc")))]
+    {
+      let mut local = packvec_0_3::LocalVec::from_rc(std::rc::Rc::from(&b"hello world"[..]));
+      consume_dyn(&mut local);
+    }
   }
 }
 
 #[cfg(all(
-  any(feature = "allocator_api", feature = "packvec_0_2"),
+  any(
+    feature = "allocator_api",
+    feature = "packvec_0_2",
+    feature = "packvec_0_3"
+  ),
   any(feature = "std", feature = "alloc")
 ))]
 #[allow(
   clippy::incompatible_msrv,
-  reason = "optional allocator_api and packvec_0_2 features are documented Rust 1.100 MSRV exceptions"
+  reason = "optional allocator_api, packvec_0_2, and packvec_0_3 features are documented Rust 1.100 MSRV exceptions"
 )]
 mod custom_allocator_tests {
   use super::support::{
@@ -1108,6 +1202,79 @@ mod custom_allocator_tests {
         drop((local, seg, head, tail));
       });
       arena.assert_clean();
+    }
+
+    #[test]
+    fn packvec_0_2_to_packvec_never_asks_custom_allocator() {
+      let arena = CountingArena::new();
+      let short_payload = b"short-inline";
+      let long_payload: [u8; 128] = core::array::from_fn(|i| (i as u8).wrapping_mul(3));
+      static STATIC_BYTES: [u8; 64] = [0x3Cu8; 64];
+
+      // Refuse every request from the custom allocator right away for static and inline handles.
+      arena.refuse_after(Some(0));
+      let static_handle = Bytes::from_static_in(&STATIC_BYTES, &arena);
+      let static_default = static_handle.to_packvec_0_2();
+      assert_eq!(static_default.as_slice(), &STATIC_BYTES);
+      assert!(core::ptr::eq(
+        static_handle.as_ptr(),
+        static_default.as_ptr()
+      ));
+      assert_eq!(arena.requests(), 0);
+
+      let inline_handle = Bytes::try_copy_from_slice_in(short_payload, &arena).unwrap();
+      let inline_default = inline_handle.to_packvec_0_2();
+      assert_eq!(inline_default.as_slice(), short_payload);
+      assert_eq!(arena.requests(), 0);
+      arena.refuse_after(None);
+      arena.assert_clean();
+
+      // Heap handles over a custom allocator: refuse EVERY subsequent request once built.
+      // `to_packvec_0_2` delegates to `Vec::to_default_bytes`, so the custom allocator is never
+      // asked even once (including for an unshared adopted `Vec` over a custom allocator).
+      #[cfg(all(target_has_atomic = "ptr", not(packvec_no_atomic)))]
+      {
+        let heap_handle = Bytes::try_copy_from_slice_in(&long_payload, &arena).unwrap();
+        let reqs_before = arena.requests();
+        assert!(reqs_before >= 1);
+        arena.refuse_after(Some(0));
+
+        let default_copy = heap_handle.to_packvec_0_2();
+        assert_eq!(default_copy.as_slice(), &long_payload);
+        assert_eq!(
+          arena.requests(),
+          reqs_before,
+          "to_packvec_0_2 must never ask the custom allocator"
+        );
+        drop(heap_handle);
+        arena.refuse_after(None);
+        arena.assert_clean();
+        assert_eq!(default_copy.as_slice(), &long_payload);
+        drop(default_copy);
+
+        // Refusing custom allocator (`&CountingArena` with `refuse_after(Some(0))`) holding a
+        // heap `Vec` built by `try_from_vec`: `to_packvec_0_2` must still never ask `&arena`.
+        let mut backing = std::vec::Vec::new_in(&arena);
+        backing.try_reserve_exact(long_payload.len()).unwrap();
+        backing.extend_from_slice(&long_payload);
+        let adopted = Bytes::try_from_vec(backing).unwrap();
+        let reqs_before_adopted = arena.requests();
+        arena.refuse_after(Some(0));
+        let copied = adopted.to_packvec_0_2();
+        assert_eq!(copied.as_slice(), &long_payload);
+        assert_eq!(
+          arena.requests(),
+          reqs_before_adopted,
+          "to_packvec_0_2 must never ask a custom allocator on an adopted Vec"
+        );
+        drop((adopted, copied));
+        arena.refuse_after(None);
+        arena.assert_clean();
+      }
+      #[cfg(any(not(target_has_atomic = "ptr"), packvec_no_atomic))]
+      {
+        let _ = long_payload;
+      }
     }
 
     #[test]
@@ -1399,6 +1566,493 @@ mod custom_allocator_tests {
           let s: &[u8] = &long_payload;
           assert_eq!(
             s.to_packvec_mut_0_2_in(&arena).unwrap_err(),
+            TryReserveError::AllocError
+          );
+        });
+        arena.set_max_live_bytes(None);
+        arena.assert_clean();
+      }
+    }
+  }
+
+  #[cfg(feature = "packvec_0_3")]
+  mod packvec_0_3_allocator_tests {
+    use super::*;
+    use buffo::{Chunk, EmptyChunk};
+    use packvec_0_3::{typenum::U0, Bytes, BytesMut, BytesMutN, BytesN, LocalVec, Vec, VecMut};
+
+    fn has_shared_ownership() -> bool {
+      Bytes::try_copy_from_slice(&[0u8; 64]).is_ok()
+    }
+
+    #[test]
+    fn packvec_0_3_vec_and_local_vec_need_no_clone_or_default_and_never_touch_global() {
+      let arena = CountingArena::new();
+      let payload: [u8; 128] = core::array::from_fn(|i| i as u8);
+
+      // Static `Vec<u8, S, SingleUseAlloc>` works with non-Clone, non-Default, sized allocator.
+      static STATIC_BYTES: [u8; 40] = [0x5Au8; 40];
+      assert_zero_global_allocs(|| {
+        let mut s = Bytes::from_static_in(&STATIC_BYTES, arena.single_use());
+        assert_eq!(s.remaining(), 40);
+        let head = s.split_to(12);
+        let tail = s.split_off(16);
+        assert_eq!(head.buffer(), &[0x5A; 12]);
+        assert_eq!(s.buffer(), &[0x5A; 16]);
+        assert_eq!(tail.buffer(), &[0x5A; 12]);
+        assert_eq!(arena.requests(), 0);
+      });
+      arena.assert_clean();
+
+      // Heap `Vec<u8, S, SingleUseAlloc>` (when shared ownership is enabled): splitting an
+      // already-shared handle allocates NOTHING (0 extra arena requests, 0 global allocs).
+      if has_shared_ownership() {
+        assert_zero_global_allocs(|| {
+          let shared = Bytes::try_copy_from_slice_in(&payload, arena.single_use()).unwrap();
+          let reqs_after_build = arena.requests();
+          assert!(reqs_after_build >= 1);
+          assert!(arena.live_blocks() >= 1);
+
+          let seg = shared.segment(10..90);
+          let mut left = shared.clone();
+          let tail = left.split_off(64);
+          let mut right = tail;
+          let mid = right.split_to(32);
+
+          assert_eq!(seg.buffer(), &payload[10..90]);
+          assert_eq!(left.buffer(), &payload[..64]);
+          assert_eq!(mid.buffer(), &payload[64..96]);
+          assert_eq!(right.buffer(), &payload[96..]);
+          assert_eq!(left.read_u32_be(), u32::from_be_bytes([0, 1, 2, 3]));
+          assert_eq!(
+            arena.requests(),
+            reqs_after_build,
+            "splitting an already-shared packvec::Vec must allocate nothing"
+          );
+          drop((shared, seg, left, mid, right));
+        });
+        arena.assert_clean();
+
+        // Non-default `U0` and `BytesN<64>` over non-Clone `SingleUseAlloc`.
+        assert_zero_global_allocs(|| {
+          let mut z =
+            Vec::<u8, U0, SingleUseAlloc<'_>>::try_copy_from_slice_in(&payload, arena.single_use())
+              .unwrap();
+          let reqs = arena.requests();
+          let head = z.split_to(48);
+          assert_eq!(head.buffer(), &payload[..48]);
+          assert_eq!(z.buffer(), &payload[48..]);
+          assert_eq!(arena.requests(), reqs);
+
+          let mut wide =
+            BytesN::<64, SingleUseAlloc<'_>>::try_copy_from_slice_in(&payload, arena.single_use())
+              .unwrap();
+          let reqs_w = arena.requests();
+          let tail = wide.split_off(64);
+          assert_eq!(wide.buffer(), &payload[..64]);
+          assert_eq!(tail.buffer(), &payload[64..]);
+          assert_eq!(arena.requests(), reqs_w);
+          drop((z, head, wide, tail));
+        });
+        arena.assert_clean();
+      }
+
+      // `LocalVec<u8, S, SingleUseAlloc>` over non-Clone, non-Default, sized allocator works
+      // with and without atomics and never allocates on splits/segments or touches Global.
+      assert_zero_global_allocs(|| {
+        let mut backing = std::vec::Vec::new_in(arena.single_use());
+        backing.try_reserve_exact(payload.len()).unwrap();
+        backing.extend_from_slice(&payload);
+        let mut local: LocalVec<u8, packvec_0_3::DefaultSize, SingleUseAlloc<'_>> =
+          LocalVec::try_from_vec(backing).unwrap();
+        let reqs_after_build = arena.requests();
+        assert!(reqs_after_build >= 1);
+
+        let seg = local.segment(4..40);
+        let head = local.split_to(32);
+        let tail = local.split_off(64);
+        assert_eq!(seg.buffer(), &payload[4..40]);
+        assert_eq!(head.buffer(), &payload[..32]);
+        assert_eq!(local.buffer(), &payload[32..96]);
+        assert_eq!(tail.buffer(), &payload[96..]);
+        assert_eq!(local.read_u16_be(), u16::from_be_bytes([32, 33]));
+        assert_eq!(
+          arena.requests(),
+          reqs_after_build,
+          "splitting a managed LocalVec must allocate nothing"
+        );
+        drop((local, seg, head, tail));
+      });
+      arena.assert_clean();
+    }
+
+    #[test]
+    fn packvec_0_3_to_packvec_never_asks_custom_allocator() {
+      let arena = CountingArena::new();
+      let short_payload = b"short-inline";
+      let long_payload: [u8; 128] = core::array::from_fn(|i| (i as u8).wrapping_mul(3));
+      static STATIC_BYTES: [u8; 64] = [0x3Cu8; 64];
+
+      // Refuse every request from the custom allocator right away for static and inline handles.
+      arena.refuse_after(Some(0));
+      let static_handle = Bytes::from_static_in(&STATIC_BYTES, &arena);
+      let static_default = static_handle.to_packvec_0_3();
+      assert_eq!(static_default.as_slice(), &STATIC_BYTES);
+      assert!(core::ptr::eq(
+        static_handle.as_ptr(),
+        static_default.as_ptr()
+      ));
+      assert_eq!(arena.requests(), 0);
+
+      let inline_handle = Bytes::try_copy_from_slice_in(short_payload, &arena).unwrap();
+      let inline_default = inline_handle.to_packvec_0_3();
+      assert_eq!(inline_default.as_slice(), short_payload);
+      assert_eq!(arena.requests(), 0);
+      arena.refuse_after(None);
+      arena.assert_clean();
+
+      // Heap handles over a custom allocator: refuse EVERY subsequent request once built.
+      // `to_packvec_0_3` delegates to `Vec::to_default_bytes`, so the custom allocator is never
+      // asked even once (including for an unshared adopted `Vec` over a custom allocator).
+      #[cfg(all(target_has_atomic = "ptr", not(packvec_no_atomic)))]
+      {
+        let heap_handle = Bytes::try_copy_from_slice_in(&long_payload, &arena).unwrap();
+        let reqs_before = arena.requests();
+        assert!(reqs_before >= 1);
+        arena.refuse_after(Some(0));
+
+        let default_copy = heap_handle.to_packvec_0_3();
+        assert_eq!(default_copy.as_slice(), &long_payload);
+        assert_eq!(
+          arena.requests(),
+          reqs_before,
+          "to_packvec_0_3 must never ask the custom allocator"
+        );
+        drop(heap_handle);
+        arena.refuse_after(None);
+        arena.assert_clean();
+        assert_eq!(default_copy.as_slice(), &long_payload);
+        drop(default_copy);
+
+        // Refusing custom allocator (`&CountingArena` with `refuse_after(Some(0))`) holding a
+        // heap `Vec` built by `try_from_vec`: `to_packvec_0_3` must still never ask `&arena`.
+        let mut backing = std::vec::Vec::new_in(&arena);
+        backing.try_reserve_exact(long_payload.len()).unwrap();
+        backing.extend_from_slice(&long_payload);
+        let adopted = Bytes::try_from_vec(backing).unwrap();
+        let reqs_before_adopted = arena.requests();
+        arena.refuse_after(Some(0));
+        let copied = adopted.to_packvec_0_3();
+        assert_eq!(copied.as_slice(), &long_payload);
+        assert_eq!(
+          arena.requests(),
+          reqs_before_adopted,
+          "to_packvec_0_3 must never ask a custom allocator on an adopted Vec"
+        );
+        drop((adopted, copied));
+        arena.refuse_after(None);
+        arena.assert_clean();
+      }
+      #[cfg(any(not(target_has_atomic = "ptr"), packvec_no_atomic))]
+      {
+        let _ = long_payload;
+      }
+    }
+
+    #[test]
+    fn packvec_0_3_vec_mut_over_borrowed_arena_never_touches_global() {
+      let arena = CountingArena::new();
+      let payload: [u8; 128] = core::array::from_fn(|i| (i as u8).wrapping_add(7));
+
+      assert_zero_global_allocs(|| {
+        let mut buf = BytesMut::try_copy_from_slice_in(&payload, &arena).unwrap();
+        let reqs_before_boundary = arena.requests();
+        assert!(reqs_before_boundary >= 1);
+
+        // Boundary splits (`at == 0` and `at == len`) must allocate nothing.
+        let empty_tail = Chunk::split_off(&mut buf, payload.len());
+        assert!(empty_tail.is_empty());
+        let empty_head = Chunk::split_to(&mut buf, 0);
+        assert!(empty_head.is_empty());
+        assert_eq!(arena.requests(), reqs_before_boundary);
+
+        // Interior splits allocate only from `&arena`, never from Global.
+        let seg = Chunk::segment(&buf, 8..88);
+        assert_eq!(seg.buffer(), &payload[8..88]);
+        let tail = Chunk::split_off(&mut buf, 64);
+        assert_eq!(buf.buffer(), &payload[..64]);
+        assert_eq!(tail.buffer(), &payload[64..]);
+
+        let mut tail_mut = tail;
+        let head2 = Chunk::split_to(&mut tail_mut, 32);
+        assert_eq!(head2.buffer(), &payload[64..96]);
+        assert_eq!(tail_mut.buffer(), &payload[96..]);
+        assert_eq!(head2.remaining(), 32);
+
+        // `U0` and `BytesMutN<64>` over `&arena`.
+        let mut zero =
+          VecMut::<u8, U0, &CountingArena>::try_copy_from_slice_in(&payload, &arena).unwrap();
+        let z_tail = Chunk::split_off(&mut zero, 50);
+        assert_eq!(zero.buffer(), &payload[..50]);
+        assert_eq!(z_tail.buffer(), &payload[50..]);
+
+        let mut wide =
+          BytesMutN::<64, &CountingArena>::try_copy_from_slice_in(&payload, &arena).unwrap();
+        let w_head = Chunk::split_to(&mut wide, 40);
+        assert_eq!(w_head.buffer(), &payload[..40]);
+        assert_eq!(wide.buffer(), &payload[40..]);
+
+        drop((
+          buf, empty_tail, empty_head, seg, tail_mut, head2, zero, z_tail, wide, w_head,
+        ));
+      });
+      arena.assert_clean();
+    }
+
+    #[cfg(all(
+      any(target_pointer_width = "64", target_pointer_width = "32"),
+      target_has_atomic = "ptr",
+      not(packvec_no_atomic)
+    ))]
+    #[test]
+    fn packvec_0_3_two_word_cursor_change_promotes_while_wide_handle_does_not() {
+      #[cfg(target_pointer_width = "64")]
+      const TWO_WORDS: usize = 16;
+      #[cfg(target_pointer_width = "32")]
+      const TWO_WORDS: usize = 8;
+
+      assert_eq!(
+        core::mem::size_of::<BytesN<TWO_WORDS>>(),
+        2 * core::mem::size_of::<usize>()
+      );
+
+      // Exact-capacity two-word `Vec` promotes on its first 1-byte `advance`, not on later ones.
+      let mut adv = BytesN::<TWO_WORDS>::try_from_shared_vec(std::vec![0u8; 64]).unwrap();
+      let (before, _) = global_alloc_counts();
+      Chunk::advance(&mut adv, 1);
+      let (after, _) = global_alloc_counts();
+      assert_eq!(
+        after - before,
+        1,
+        "exact-capacity two-word handle should promote on its first 1-byte advance"
+      );
+      assert_zero_global_allocs(|| Chunk::advance(&mut adv, 1));
+      assert_eq!(adv.remaining(), 62);
+
+      // Exact-capacity two-word `Vec` promotes on its first 1-byte `truncate`, not on later ones.
+      let mut trunc = BytesN::<TWO_WORDS>::try_from_shared_vec(std::vec![0u8; 64]).unwrap();
+      let (before, _) = global_alloc_counts();
+      Chunk::truncate(&mut trunc, 63);
+      let (after, _) = global_alloc_counts();
+      assert_eq!(
+        after - before,
+        1,
+        "exact-capacity two-word handle should promote on its first 1-byte truncate"
+      );
+      assert_zero_global_allocs(|| Chunk::truncate(&mut trunc, 62));
+      assert_eq!(trunc.remaining(), 62);
+
+      // Exact-capacity unadvanced two-word `VecMut::try_freeze` allocates no header on freeze
+      // and promotes on its first 1-byte cursor change.
+      let mut exact_mut = BytesMutN::<TWO_WORDS>::with_capacity(64);
+      exact_mut.extend_from_slice(&[0u8; 64]);
+      let (before_freeze, _) = global_alloc_counts();
+      let mut frozen_exact = exact_mut.try_freeze().unwrap();
+      let (after_freeze, _) = global_alloc_counts();
+      assert_eq!(after_freeze, before_freeze);
+      let (before_adv, _) = global_alloc_counts();
+      Chunk::advance(&mut frozen_exact, 1);
+      let (after_adv, _) = global_alloc_counts();
+      assert_eq!(after_adv - before_adv, 1);
+
+      // Spare-capacity two-word `VecMut::try_freeze` places its header during freeze, so
+      // subsequent cursor changes allocate nothing.
+      let mut spare_mut = BytesMutN::<TWO_WORDS>::with_capacity(128);
+      spare_mut.extend_from_slice(&[0u8; 64]);
+      let mut frozen_spare = spare_mut.try_freeze().unwrap();
+      assert_zero_global_allocs(|| {
+        Chunk::advance(&mut frozen_spare, 1);
+        Chunk::truncate(&mut frozen_spare, 62);
+      });
+      assert_eq!(frozen_spare.remaining(), 62);
+
+      // Control: four-word exact-capacity `Bytes` allocates nothing on 1-byte cursor changes.
+      let mut wide = Bytes::from(std::vec![0u8; 64]);
+      assert_zero_global_allocs(|| {
+        Chunk::advance(&mut wide, 1);
+        Chunk::truncate(&mut wide, 62);
+      });
+      assert_eq!(wide.remaining(), 62);
+    }
+
+    #[test]
+    fn packvec_0_3_empty_chunk_over_custom_allocators() {
+      let reqs_before = DefaultTestAlloc::requests();
+      let live_before = DefaultTestAlloc::live_blocks();
+      assert_zero_global_allocs(|| {
+        // `Vec` uses `Vec::blank()`, requiring no `A: Default` bound (works with `SingleUseAlloc`).
+        let v_non_default = <Bytes<SingleUseAlloc<'_>> as EmptyChunk>::empty();
+        assert_eq!(v_non_default.remaining(), 0);
+        let vz_non_default = <Vec<u8, U0, SingleUseAlloc<'_>> as EmptyChunk>::empty();
+        assert_eq!(vz_non_default.remaining(), 0);
+
+        let v = <Bytes<DefaultTestAlloc> as EmptyChunk>::empty();
+        assert_eq!(v.remaining(), 0);
+        let vz = <Vec<u8, U0, DefaultTestAlloc> as EmptyChunk>::empty();
+        assert_eq!(vz.remaining(), 0);
+        let vm = <BytesMut<DefaultTestAlloc> as EmptyChunk>::empty();
+        assert_eq!(vm.remaining(), 0);
+        let vmz = <VecMut<u8, U0, DefaultTestAlloc> as EmptyChunk>::empty();
+        assert_eq!(vmz.remaining(), 0);
+      });
+      assert_eq!(DefaultTestAlloc::requests(), reqs_before);
+      assert_eq!(DefaultTestAlloc::live_blocks(), live_before);
+    }
+
+    #[cfg(feature = "allocator_api")]
+    mod packvec_0_3_allocator_api_tests {
+      use super::*;
+      use packvec_0_3::TryReserveError;
+
+      fn copy_packvec_via_mut<C: Chunk, A: Allocator>(
+        chunk: &mut C,
+        alloc: A,
+      ) -> Result<Bytes<A>, TryReserveError> {
+        chunk.to_packvec_0_3_in(alloc)
+      }
+
+      fn copy_packvec_mut_via_mut<C: Chunk, A: Allocator>(
+        chunk: &mut C,
+        alloc: A,
+      ) -> Result<BytesMut<A>, TryReserveError> {
+        chunk.to_packvec_mut_0_3_in(alloc)
+      }
+
+      #[test]
+      fn to_packvec_0_3_in_and_mut_in_zero_global_and_refuse_nth() {
+        let arena = CountingArena::new();
+        let short_payload = b"short-inline";
+        let long_payload: [u8; 128] = core::array::from_fn(|i| (i as u8).wrapping_mul(5));
+
+        // Short inline payloads fit without touching any allocator (even when request 0 is refused).
+        arena.refuse_after(Some(0));
+        assert_zero_global_allocs(|| {
+          let mut s: &[u8] = short_payload;
+          let b = copy_packvec_via_mut(&mut s, arena.single_use()).unwrap();
+          assert_eq!(b.as_slice(), short_payload);
+          let bm = copy_packvec_mut_via_mut(&mut s, arena.single_use()).unwrap();
+          assert_eq!(bm.as_slice(), short_payload);
+          assert_eq!(arena.requests(), 0);
+        });
+        arena.refuse_after(None);
+        arena.assert_clean();
+
+        // Long payload for `to_packvec_0_3_in`.
+        if has_shared_ownership() {
+          // Non-Clone, non-Default, sized `SingleUseAlloc`.
+          assert_zero_global_allocs(|| {
+            let mut s: &[u8] = &long_payload;
+            let b = copy_packvec_via_mut(&mut s, arena.single_use()).unwrap();
+            assert_eq!(b.as_slice(), &long_payload);
+            assert!(arena.requests() >= 1);
+            assert!(arena.live_blocks() >= 1);
+            drop(b);
+          });
+          arena.assert_clean();
+
+          // Refuse-nth sweep: every refusal returns `Err(TryReserveError::AllocError)`.
+          let mut ok = false;
+          for refuse_n in 0..8 {
+            arena.refuse_after(Some(refuse_n));
+            let res = assert_zero_global_allocs(|| {
+              let mut s: &[u8] = &long_payload;
+              copy_packvec_via_mut(&mut s, &arena)
+            });
+            match res {
+              Ok(b) => {
+                assert_eq!(b.as_slice(), &long_payload);
+                drop(b);
+                ok = true;
+                break;
+              }
+              Err(err) => {
+                assert_eq!(err, TryReserveError::AllocError);
+                arena.assert_clean();
+              }
+            }
+          }
+          assert!(ok, "to_packvec_0_3_in should succeed once refusals pass");
+          arena.refuse_after(None);
+          arena.assert_clean();
+
+          // Byte-cap refusal.
+          arena.set_max_live_bytes(Some(32));
+          assert_zero_global_allocs(|| {
+            let s: &[u8] = &long_payload;
+            assert_eq!(
+              s.to_packvec_0_3_in(&arena).unwrap_err(),
+              TryReserveError::AllocError
+            );
+          });
+          arena.set_max_live_bytes(None);
+          arena.assert_clean();
+        } else {
+          // Without shared ownership (`packvec_no_atomic`), returns `Bounded` cleanly.
+          assert_zero_global_allocs(|| {
+            let s: &[u8] = &long_payload;
+            assert!(matches!(
+              s.to_packvec_0_3_in(&arena),
+              Err(TryReserveError::Bounded(_))
+            ));
+          });
+          arena.assert_clean();
+        }
+
+        // Long payload for `to_packvec_mut_0_3_in` (works both with and without atomics).
+        assert_zero_global_allocs(|| {
+          let mut s: &[u8] = &long_payload;
+          let bm = copy_packvec_mut_via_mut(&mut s, arena.single_use()).unwrap();
+          assert_eq!(bm.as_slice(), &long_payload);
+          assert!(arena.requests() >= 1);
+          assert!(arena.live_blocks() >= 1);
+          drop(bm);
+        });
+        arena.assert_clean();
+
+        // Refuse-nth sweep for `to_packvec_mut_0_3_in`.
+        let mut ok_mut = false;
+        for refuse_n in 0..8 {
+          arena.refuse_after(Some(refuse_n));
+          let res = assert_zero_global_allocs(|| {
+            let mut s: &[u8] = &long_payload;
+            copy_packvec_mut_via_mut(&mut s, &arena)
+          });
+          match res {
+            Ok(bm) => {
+              assert_eq!(bm.as_slice(), &long_payload);
+              drop(bm);
+              ok_mut = true;
+              break;
+            }
+            Err(err) => {
+              assert_eq!(err, TryReserveError::AllocError);
+              arena.assert_clean();
+            }
+          }
+        }
+        assert!(
+          ok_mut,
+          "to_packvec_mut_0_3_in should succeed once refusals pass"
+        );
+        arena.refuse_after(None);
+        arena.assert_clean();
+
+        // Byte-cap refusal for `to_packvec_mut_0_3_in`.
+        arena.set_max_live_bytes(Some(32));
+        assert_zero_global_allocs(|| {
+          let s: &[u8] = &long_payload;
+          assert_eq!(
+            s.to_packvec_mut_0_3_in(&arena).unwrap_err(),
             TryReserveError::AllocError
           );
         });

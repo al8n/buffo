@@ -746,17 +746,24 @@ pub trait EmptyChunk {
 ///   handle on its first split or segment can allocate a small shared header and abort on OOM.
 /// - **`smol-bytes` `BytesMut`**: `segment` / `try_segment` copies the subslice into a new buffer,
 ///   and `split_off*` / `split_to*` can allocate; refused memory aborts.
-/// - **`packvec` `Vec<u8, S>` / `Vec<u8, S, A>` (`Bytes` / `BytesN`)**: once storage is shared
-///   (e.g., from `copy_from_slice_in`, `from_owner_in`, or freezing a mutable handle of three words
-///   or more), `segment`, `split_off*`, `split_to*`, `advance`, and `truncate` allocate nothing.
+/// - **`packvec` `Vec<u8, S>` / `Vec<u8, S, A>` (`Bytes` / `BytesN`)**: static handles, inline
+///   handles, and handles with an existing managed shared header (e.g., from
+///   `copy_from_slice_in`, `try_copy_from_slice_in`, `from_owner` / `from_owner_in`, or freezing
+///   a mutable handle of three words or more) allocate nothing on `segment`, `try_segment`,
+///   `split_off*`, `split_to*`, `advance`, and `truncate`.
+///   A handle directly wrapping an `Arc<[u8]>` (`try_from_arc`) allocates a managed metadata
+///   block for each resulting window whose hidden prefix or suffix exceeds the descriptor's
+///   compact counts (up to one allocation on `segment`/`try_segment`/`advance`/`truncate`, and
+///   up to two allocations on `split_off*`/`split_to*` when both halves overflow).
 ///   If constructed from an exact-capacity `std::vec::Vec` with a zero-sized, drop-free allocator
-///   (such as `Global`), an operation that creates another handle (`segment`, `split_off*`,
-///   `split_to*`) promotes it into a small owner block on first use, while cursor-only changes
-///   (`advance`, `truncate`) allocate nothing while their hidden ends fit in the descriptor's
-///   compact counts and promote once those counts overflow (as does a direct `Arc<[u8]>`),
-///   except for two-word handles, which promote on their first cursor change (`advance` with
-///   `count > 0`, or `truncate` to a shorter non-zero length).
-///   Refused memory aborts on OOM.
+///   (such as `Global`) — including heap handles created via `copy_from_slice`,
+///   `try_copy_from_slice`, or the default `Chunk::to_packvec*` conversions when longer than
+///   `INLINE_CAPACITY` — an operation that creates another handle (`segment`, `try_segment`,
+///   `split_off*`, `split_to*`) promotes it into a small shared header on first use, while
+///   cursor-only changes (`advance`, `truncate`) allocate nothing while their hidden ends fit in
+///   the descriptor's compact counts and promote once those counts overflow, except for two-word
+///   handles, which promote on their first cursor change (`advance` with `count > 0`, or
+///   `truncate` to a shorter non-zero length). Refused memory aborts on OOM.
 /// - **`packvec` `VecMut<u8, S>` / `VecMut<u8, S, A>` (`BytesMut` / `BytesMutN`)**: `advance` and
 ///   `truncate` never allocate, and boundary splits (`at == 0` or `at == remaining()`)
 ///   short-circuit without allocating. An interior split (`0 < at < remaining()`) of a heap-backed
@@ -778,8 +785,8 @@ pub trait EmptyChunk {
 /// - **Infallible copy conversions** (`to_vec`, `to_bytes`, `to_bytes_mut`, `to_smol_bytes*`,
 ///   `to_packvec*`): allocate on the global allocator unless an implementation shares storage
 ///   without copying, and abort on OOM. With the `allocator_api` feature enabled, use the fallible
-///   allocator-accepting twins (`to_vec_in`, `to_packvec_0_2_in`, `to_packvec_mut_0_2_in`) to
-///   receive an error instead.
+///   allocator-accepting twins (`to_vec_in`, `to_packvec_0_2_in`, `to_packvec_mut_0_2_in`,
+///   `to_packvec_0_3_in`, `to_packvec_mut_0_3_in`) to receive an error instead.
 pub trait Chunk {
   /// Returns the number of bytes available for reading in the buffer.
   ///
@@ -1016,8 +1023,10 @@ pub trait Chunk {
   ///
   /// See [`Chunk#allocation-and-out-of-memory-behavior`]. Mutable buffer types (such as
   /// `packvec::VecMut` and `smol-bytes`'s `BytesMut`) copy the subslice into an independent
-  /// buffer and abort on OOM if allocation is refused; immutable shared handles allocate nothing
-  /// once shared.
+  /// buffer and abort on OOM if allocation is refused; static handles and immutable handles
+  /// with an existing shared header allocate nothing, while direct `Arc`/`Rc` handles allocate
+  /// a metadata block if the narrowed window overflows compact hidden-end counts and abort on
+  /// OOM if refused.
   ///
   /// # Examples
   ///
@@ -1081,9 +1090,12 @@ pub trait Chunk {
   ///
   /// # Allocation
   ///
-  /// See [`Chunk#allocation-and-out-of-memory-behavior`]. Splitting an already-shared immutable
-  /// handle allocates nothing; an interior split of a heap-backed `packvec::VecMut` allocates a
-  /// small block per half and aborts on OOM, including in `split_off_checked` and `try_split_off`.
+  /// See [`Chunk#allocation-and-out-of-memory-behavior`]. Splitting a static handle or an
+  /// immutable handle with an existing shared header allocates nothing; direct `Arc`/`Rc` handles
+  /// can allocate a metadata block for each half whose hidden ends overflow compact counts (up to
+  /// two allocations), and an interior split of a heap-backed `packvec::VecMut` allocates a small
+  /// block per half. Refused memory aborts on OOM, including in `split_off_checked` and
+  /// `try_split_off`.
   ///
   /// # Examples
   ///
@@ -1180,9 +1192,12 @@ pub trait Chunk {
   ///
   /// # Allocation
   ///
-  /// See [`Chunk#allocation-and-out-of-memory-behavior`]. Splitting an already-shared immutable
-  /// handle allocates nothing; an interior split of a heap-backed `packvec::VecMut` allocates a
-  /// small block per half and aborts on OOM, including in `split_to_checked` and `try_split_to`.
+  /// See [`Chunk#allocation-and-out-of-memory-behavior`]. Splitting a static handle or an
+  /// immutable handle with an existing shared header allocates nothing; direct `Arc`/`Rc` handles
+  /// can allocate a metadata block for each half whose hidden ends overflow compact counts (up to
+  /// two allocations), and an interior split of a heap-backed `packvec::VecMut` allocates a small
+  /// block per half. Refused memory aborts on OOM, including in `split_to_checked` and
+  /// `try_split_to`.
   ///
   /// # Examples
   ///
@@ -2002,12 +2017,11 @@ pub trait Chunk {
   /// on the global allocator.
   ///
   /// Creates a new `Bytes` instance containing a copy of all available bytes in the buffer.
-  /// Implementations on immutable `packvec` 0.2 `Vec<u8, S, A>` (`Bytes` / `BytesN`) share static
-  /// storage without copying over every allocator, and share heap storage without copying over
-  /// the default (`Global`) allocator; heap handles over any other allocator, as well as mutable
-  /// (`VecMut`) and thread-local (`LocalVec`) buffers, are copied into `Global`. Over another
-  /// allocator that has no size and no destructor, it may ask that allocator once;
-  /// `to_packvec_0_2_in` does not. The original buffer remains unchanged.
+  /// Implementations on immutable `packvec` 0.2 `Vec<u8, S, A>` (`Bytes` / `BytesN`) delegate to
+  /// `Vec::to_default_bytes`: static storage is shared without copying over every allocator, heap
+  /// storage is shared without copying over the default (`Global`) allocator, and custom
+  /// allocators are never asked for memory; mutable (`VecMut`) and thread-local (`LocalVec`)
+  /// buffers are copied into `Global`. The original buffer remains unchanged.
   ///
   /// Requires Rust 1.100 or newer (optional `packvec_0_2` feature).
   ///
@@ -2121,6 +2135,137 @@ pub trait Chunk {
     Self: Sized,
   {
     ::packvec_0_2::BytesMut::try_copy_from_slice_in(self.buffer(), alloc)
+  }
+
+  /// Converts the read buffer to a packvec 0.3 [`Bytes`](::packvec_0_3::Bytes) instance
+  /// on the global allocator.
+  ///
+  /// Creates a new `Bytes` instance containing a copy of all available bytes in the buffer.
+  /// Implementations on immutable `packvec` 0.3 `Vec<u8, S, A>` (`Bytes` / `BytesN`) delegate to
+  /// `Vec::to_default_bytes`: static storage is shared without copying over every allocator, heap
+  /// storage is shared without copying over the default (`Global`) allocator, and custom
+  /// allocators are never asked for memory; mutable (`VecMut`) and thread-local (`LocalVec`)
+  /// buffers are copied into `Global`. The original buffer remains unchanged.
+  ///
+  /// Requires Rust 1.100 or newer (optional `packvec_0_3` feature).
+  ///
+  /// # Panics
+  ///
+  /// On targets without shared ownership (lacking pointer-width atomics and without
+  /// `packvec/extra-platforms`), panics if the remaining bytes exceed `Bytes::INLINE_CAPACITY`.
+  /// Refused memory aborts the process; enable `allocator_api` and use `to_packvec_0_3_in`
+  /// for fallible allocation in a caller-provided allocator.
+  #[cfg(all(feature = "packvec_0_3", any(feature = "std", feature = "alloc")))]
+  #[cfg_attr(
+    docsrs,
+    doc(cfg(all(feature = "packvec_0_3", any(feature = "std", feature = "alloc"))))
+  )]
+  fn to_packvec_0_3(&self) -> ::packvec_0_3::Bytes {
+    match ::packvec_0_3::Bytes::try_copy_from_slice(self.buffer()) {
+      Ok(bytes) => bytes,
+      Err(err) => panic!(
+        "copy out of bounds: Bytes can hold {} bytes but copying {}",
+        err.available(),
+        err.requested(),
+      ),
+    }
+  }
+
+  /// Converts the read buffer to a packvec 0.3 [`Bytes`](::packvec_0_3::Bytes) instance
+  /// allocated in `alloc`.
+  ///
+  /// Copies all available bytes inline when they fit, or into shared storage from `alloc`
+  /// without touching the global allocator. The original buffer remains unchanged.
+  ///
+  /// Requires Rust 1.100 or newer (optional `allocator_api` and `packvec_0_3` features).
+  ///
+  /// # Errors
+  ///
+  /// Returns [`TryReserveError`](::packvec_0_3::TryReserveError) if `alloc` refuses the
+  /// allocation, if capacity overflows, or if shared ownership is unavailable and the bytes
+  /// exceed `Bytes::INLINE_CAPACITY`.
+  #[cfg(all(
+    feature = "allocator_api",
+    feature = "packvec_0_3",
+    any(feature = "std", feature = "alloc")
+  ))]
+  #[cfg_attr(
+    docsrs,
+    doc(cfg(all(
+      feature = "allocator_api",
+      feature = "packvec_0_3",
+      any(feature = "std", feature = "alloc")
+    )))
+  )]
+  fn to_packvec_0_3_in<A: ::core::alloc::Allocator>(
+    &self,
+    alloc: A,
+  ) -> Result<::packvec_0_3::Bytes<A>, ::packvec_0_3::TryReserveError>
+  where
+    Self: Sized,
+  {
+    ::packvec_0_3::Bytes::try_copy_from_slice_in(self.buffer(), alloc)
+  }
+
+  /// Converts the read buffer to a packvec 0.3 [`BytesMut`](::packvec_0_3::BytesMut) instance
+  /// on the global allocator.
+  ///
+  /// Creates a new `BytesMut` instance containing a copy of all available bytes in the buffer.
+  /// The original buffer remains unchanged. Refused memory aborts the process; enable
+  /// `allocator_api` and use `to_packvec_mut_0_3_in` for fallible allocation in a
+  /// caller-provided allocator.
+  ///
+  /// Requires Rust 1.100 or newer (optional `packvec_0_3` feature).
+  #[cfg(all(feature = "packvec_0_3", any(feature = "std", feature = "alloc")))]
+  #[cfg_attr(
+    docsrs,
+    doc(cfg(all(feature = "packvec_0_3", any(feature = "std", feature = "alloc"))))
+  )]
+  #[allow(
+    clippy::wrong_self_convention,
+    reason = "converts a borrowed Chunk into a new owned mutable buffer, matching to_bytes_mut"
+  )]
+  fn to_packvec_mut_0_3(&self) -> ::packvec_0_3::BytesMut {
+    ::packvec_0_3::BytesMut::from(self.buffer())
+  }
+
+  /// Converts the read buffer to a packvec 0.3 [`BytesMut`](::packvec_0_3::BytesMut) instance
+  /// allocated in `alloc`.
+  ///
+  /// Copies all available bytes inline when they fit, or into a heap window from `alloc`
+  /// without touching the global allocator. The original buffer remains unchanged.
+  ///
+  /// Requires Rust 1.100 or newer (optional `allocator_api` and `packvec_0_3` features).
+  ///
+  /// # Errors
+  ///
+  /// Returns [`TryReserveError`](::packvec_0_3::TryReserveError) if `alloc` refuses the
+  /// allocation or capacity overflows.
+  #[cfg(all(
+    feature = "allocator_api",
+    feature = "packvec_0_3",
+    any(feature = "std", feature = "alloc")
+  ))]
+  #[cfg_attr(
+    docsrs,
+    doc(cfg(all(
+      feature = "allocator_api",
+      feature = "packvec_0_3",
+      any(feature = "std", feature = "alloc")
+    )))
+  )]
+  #[allow(
+    clippy::wrong_self_convention,
+    reason = "converts a borrowed Chunk into a new owned mutable buffer, matching to_packvec_mut_0_3"
+  )]
+  fn to_packvec_mut_0_3_in<A: ::core::alloc::Allocator>(
+    &self,
+    alloc: A,
+  ) -> Result<::packvec_0_3::BytesMut<A>, ::packvec_0_3::TryReserveError>
+  where
+    Self: Sized,
+  {
+    ::packvec_0_3::BytesMut::try_copy_from_slice_in(self.buffer(), alloc)
   }
 }
 
@@ -3618,7 +3763,11 @@ const _: () = {
   }
 };
 
-#[cfg(any(feature = "packvec_0_1", feature = "packvec_0_2"))]
+#[cfg(any(
+  feature = "packvec_0_1",
+  feature = "packvec_0_2",
+  feature = "packvec_0_3"
+))]
 macro_rules! packvec_read_fixed_specification {
   ($buf:ident; $($ty:ident), +$(,)?) => {
     paste::paste! {
@@ -3672,17 +3821,22 @@ macro_rules! packvec_read_fixed_specification {
   };
 }
 
-// Shared implementation for `packvec` 0.1 (`packvec_0_1`) and 0.2 (`packvec_0_2`).
-// `Vec<u8, S[, A]>` and `VecMut<u8, S[, A]>` are available across core, alloc, and std tiers;
-// `LocalVec<u8, S[, A]>` is available under `alloc` or `std`. Fixed-width reads route through
-// `$krate::Buf` and its crate-owned `TryGetError`.
-#[cfg(any(feature = "packvec_0_1", feature = "packvec_0_2"))]
+// Shared implementation for `packvec` 0.1 (`packvec_0_1`), 0.2 (`packvec_0_2`), and 0.3
+// (`packvec_0_3`). `Vec<u8, S[, A]>` and `VecMut<u8, S[, A]>` are available across core, alloc,
+// and std tiers; `LocalVec<u8, S[, A]>` is available under `alloc` or `std`. Fixed-width reads
+// route through `$krate::Buf` and its crate-owned `TryGetError`.
+#[cfg(any(
+  feature = "packvec_0_1",
+  feature = "packvec_0_2",
+  feature = "packvec_0_3"
+))]
 macro_rules! impl_packvec_chunk {
   (
     mod_name = $mod_name:ident,
     krate = $krate:ident,
     feature = $feature:literal,
     to_packvec = $to_packvec:ident,
+    to_packvec_body = |$vbuf:ident| $to_packvec_body:expr,
     $(alloc = $alloc:ident,)?
     empty_vec = $empty_vec:expr,
     empty_vec_bounds = ($($empty_vec_bounds:tt)*),
@@ -3869,15 +4023,11 @@ macro_rules! impl_packvec_chunk {
           Buf::try_get_i8(self).map_err(Into::into)
         }
 
-        // Shares static storage without copying over every allocator, and shares heap storage
-        // without copying over the default allocator; inline windows at non-default budgets and
-        // non-default-allocator heap windows are copied by `Buf::copy_to_bytes`.
         #[cfg(any(feature = "std", feature = "alloc"))]
         #[inline]
         fn $to_packvec(&self) -> ::$krate::Bytes {
-          let mut cloned = self.clone();
-          let len = cloned.len();
-          Buf::copy_to_bytes(&mut cloned, len)
+          let $vbuf = self;
+          $to_packvec_body
         }
 
         packvec_read_fixed_specification!(Buf; u16, u32, u64, u128, i16, i32, i64, i128, f32, f64);
@@ -4113,6 +4263,11 @@ impl_packvec_chunk!(
   krate = packvec_0_1,
   feature = "packvec_0_1",
   to_packvec = to_packvec,
+  to_packvec_body = |this| {
+    let mut cloned = this.clone();
+    let len = cloned.len();
+    Buf::copy_to_bytes(&mut cloned, len)
+  },
   empty_vec = Vec::new(),
   empty_vec_bounds = (),
   empty_vec_doc = "Creates an empty packvec 0.1 `Vec` without allocating.",
@@ -4129,7 +4284,7 @@ impl_packvec_chunk!(
     out.extend_from_slice(sub);
     out
   },
-  vec_chunk_doc = "Splitting or segmenting an already-shared or static handle allocates nothing. On an exact-capacity adopted `Vec`, an operation that creates another handle (`segment`, `split_off*`, `split_to*`) promotes the owner into a small shared block on first use, while cursor-only changes (`advance`, `truncate`) allocate nothing until hidden ends overflow compact counts (as for a direct `Arc`), except for two-word handles, which promote on their first cursor change (`advance` with `count > 0`, or `truncate` to a shorter non-zero length); refused memory aborts on OOM.",
+  vec_chunk_doc = "Splitting, segmenting, or advancing/truncating a static handle, an inline handle, or a handle with an existing managed shared header allocates nothing. A direct `Arc` handle (`try_from_arc`) allocates a managed metadata block for each resulting window whose hidden prefix or suffix exceeds compact counts (up to one allocation on `segment`/`try_segment`/`advance`/`truncate`, and up to two on `split_off*`/`split_to*` when both halves overflow). On an exact-capacity adopted `Vec` (including default-allocator heap copies from `copy_from_slice`, `try_copy_from_slice`, or default `to_packvec` conversions when longer than `INLINE_CAPACITY`), an operation that creates another handle (`segment`, `try_segment`, `split_off*`, `split_to*`) promotes the owner into a small shared header on first use, while cursor-only changes (`advance`, `truncate`) allocate nothing until hidden ends overflow compact counts, except for two-word handles, which promote on their first cursor change (`advance` with `count > 0`, or `truncate` to a shorter non-zero length); refused memory aborts on OOM.",
   vec_mut_chunk_doc = "`advance` and `truncate` never allocate, and boundary splits (`at == 0` or `at == remaining()`) short-circuit without allocating. Interior splits (`split_off*`, `split_to*`) on a heap-backed buffer allocate a small window block per half (or copy the smaller side without shared ownership) and `segment`/`try_segment` copies into an independent buffer; refused memory aborts the process even in `*_checked`/`try_*`.",
   local_vec_chunk_doc = "Handles backed by a custom owner never allocate on `segment`, `split_*`, `advance`, or `truncate`. A direct `Rc` handle allocates a metadata `Rc` for each half whose hidden ends exceed compact counts (up to two allocations on a split when both halves overflow) and aborts on OOM if refused.",
 );
@@ -4140,6 +4295,7 @@ impl_packvec_chunk!(
   krate = packvec_0_2,
   feature = "packvec_0_2",
   to_packvec = to_packvec_0_2,
+  to_packvec_body = |this| Vec::to_default_bytes(this),
   alloc = A,
   empty_vec = Vec::new_in(A::default()),
   empty_vec_bounds = (A: ::core::alloc::Allocator + Default),
@@ -4154,7 +4310,33 @@ impl_packvec_chunk!(
     out.extend_from_slice(sub);
     out
   },
-  vec_chunk_doc = "Works over every allocator `A` (no `A: Clone` bound). Splitting or segmenting an already-shared or static handle allocates nothing. On an exact-capacity adopted `Vec` whose allocator has zero size and no destructor (such as `Global`), an operation that creates another handle (`segment`, `split_off*`, `split_to*`) promotes the owner into a small shared block on first use, while cursor-only changes (`advance`, `truncate`) allocate nothing until hidden ends overflow compact counts (as for a direct `Arc`), except for two-word handles, which promote on their first cursor change (`advance` with `count > 0`, or `truncate` to a shorter non-zero length); refused memory aborts on OOM.",
+  vec_chunk_doc = "Works over every allocator `A` (no `A: Clone` bound). Splitting, segmenting, or advancing/truncating a static handle, an inline handle, or a handle with an existing managed shared header allocates nothing. A direct `Arc` handle (`try_from_arc`) allocates a managed metadata block for each resulting window whose hidden prefix or suffix exceeds compact counts (up to one allocation on `segment`/`try_segment`/`advance`/`truncate`, and up to two on `split_off*`/`split_to*` when both halves overflow). On an exact-capacity adopted `Vec` whose allocator has zero size and no destructor (such as `Global`, including default-allocator heap copies from `copy_from_slice`, `try_copy_from_slice`, or default `to_packvec_0_2` conversions when longer than `INLINE_CAPACITY`), an operation that creates another handle (`segment`, `try_segment`, `split_off*`, `split_to*`) promotes the owner into a small shared header on first use, while cursor-only changes (`advance`, `truncate`) allocate nothing until hidden ends overflow compact counts, except for two-word handles, which promote on their first cursor change (`advance` with `count > 0`, or `truncate` to a shorter non-zero length); refused memory aborts on OOM. `to_packvec_0_2` delegates to `Vec::to_default_bytes` and never asks a custom allocator for memory.",
+  vec_mut_chunk_doc = "Works over every cloneable allocator `A`. `advance` and `truncate` never allocate, and boundary splits (`at == 0` or `at == remaining()`) short-circuit without allocating. Interior splits (`split_off*`, `split_to*`) on a heap-backed buffer allocate a small window block per half from `A` (two blocks on the first split of an exclusive window, one thereafter) when shared ownership is enabled, or copy the smaller side into `A` without shared ownership; `segment`/`try_segment` copies into an independent buffer in `A`. Refused memory aborts the process even in `*_checked`/`try_*`. For handles of three words or more, freezing the buffer once with `try_freeze` removes that allocation risk from subsequent splits; an exact-capacity, unadvanced two-word `Global` handle freezes without a shared header and allocates one on its first split, `segment`, or cursor change (`advance` with `count > 0`, or `truncate` to a shorter non-zero length), while one with spare capacity or a non-zero start places its shared header during `try_freeze`.",
+  local_vec_chunk_doc = "Works over every allocator `A` (no `A: Clone` bound). Handles backed by a managed owner or adopted `Vec<u8, A>` never allocate on `segment`, `split_*`, `advance`, or `truncate`. A direct `Rc` handle allocates a metadata `Rc` for each half whose hidden ends exceed compact counts (up to two allocations on a split when both halves overflow) and aborts on OOM if refused.",
+);
+
+#[cfg(feature = "packvec_0_3")]
+impl_packvec_chunk!(
+  mod_name = packvec_0_3_impl,
+  krate = packvec_0_3,
+  feature = "packvec_0_3",
+  to_packvec = to_packvec_0_3,
+  to_packvec_body = |this| Vec::to_default_bytes(this),
+  alloc = A,
+  empty_vec = Vec::blank(),
+  empty_vec_bounds = (A: ::core::alloc::Allocator),
+  empty_vec_doc = "Creates an empty packvec 0.3 `Vec` without allocating via `Vec::blank()`, requiring no `A: Default` bound.",
+  empty_vec_mut = VecMut::zeroed_in(0, A::default()),
+  empty_vec_mut_bounds = (A: ::core::alloc::Allocator + Default),
+  empty_vec_mut_doc = "Creates an empty packvec 0.3 `VecMut` without allocating via `VecMut::zeroed_in(0, A::default())`. A handle over an allocator without `Default` (such as `&Arena`) implements [`Chunk`] but not [`EmptyChunk`].",
+  vec_mut_chunk_bounds = (A: ::core::alloc::Allocator + Clone),
+  empty_mut_for = |buf| VecMut::zeroed_in(0, VecMut::allocator(buf).clone()),
+  copy_vec_mut = |buf, sub| {
+    let mut out = VecMut::zeroed_in(0, VecMut::allocator(buf).clone());
+    out.extend_from_slice(sub);
+    out
+  },
+  vec_chunk_doc = "Works over every allocator `A` (no `A: Clone` bound). Splitting, segmenting, or advancing/truncating a static handle, an inline handle, or a handle with an existing managed shared header allocates nothing. A direct `Arc` handle (`try_from_arc`) allocates a managed metadata block for each resulting window whose hidden prefix or suffix exceeds compact counts (up to one allocation on `segment`/`try_segment`/`advance`/`truncate`, and up to two on `split_off*`/`split_to*` when both halves overflow). On an exact-capacity adopted `Vec` whose allocator has zero size and no destructor (such as `Global`, including default-allocator heap copies from `copy_from_slice`, `try_copy_from_slice`, or default `to_packvec_0_3` conversions when longer than `INLINE_CAPACITY`), an operation that creates another handle (`segment`, `try_segment`, `split_off*`, `split_to*`) promotes the owner into a small shared header on first use, while cursor-only changes (`advance`, `truncate`) allocate nothing until hidden ends overflow compact counts, except for two-word handles, which promote on their first cursor change (`advance` with `count > 0`, or `truncate` to a shorter non-zero length); refused memory aborts on OOM. `to_packvec_0_3` delegates to `Vec::to_default_bytes` and never asks a custom allocator for memory.",
   vec_mut_chunk_doc = "Works over every cloneable allocator `A`. `advance` and `truncate` never allocate, and boundary splits (`at == 0` or `at == remaining()`) short-circuit without allocating. Interior splits (`split_off*`, `split_to*`) on a heap-backed buffer allocate a small window block per half from `A` (two blocks on the first split of an exclusive window, one thereafter) when shared ownership is enabled, or copy the smaller side into `A` without shared ownership; `segment`/`try_segment` copies into an independent buffer in `A`. Refused memory aborts the process even in `*_checked`/`try_*`. For handles of three words or more, freezing the buffer once with `try_freeze` removes that allocation risk from subsequent splits; an exact-capacity, unadvanced two-word `Global` handle freezes without a shared header and allocates one on its first split, `segment`, or cursor change (`advance` with `count > 0`, or `truncate` to a shorter non-zero length), while one with spare capacity or a non-zero start places its shared header during `try_freeze`.",
   local_vec_chunk_doc = "Works over every allocator `A` (no `A: Clone` bound). Handles backed by a managed owner or adopted `Vec<u8, A>` never allocate on `segment`, `split_*`, `advance`, or `truncate`. A direct `Rc` handle allocates a metadata `Rc` for each half whose hidden ends exceed compact counts (up to two allocations on a split when both halves overflow) and aborts on OOM if refused.",
 );
@@ -5192,6 +5374,45 @@ mod tests {
     let mut pieces = vec![];
     for _ in 0..255 {
       let next = packvec_0_2_impl::split_off_copying(&mut current, 1);
+      assert_eq!(current.capacity(), 1);
+      pieces.push(current);
+      current = next;
+    }
+    pieces.push(current);
+    let collected: std::vec::Vec<u8> = pieces.iter().map(|p| p.buffer()[0]).collect();
+    assert_eq!(collected, expected);
+  }
+
+  #[cfg(all(feature = "packvec_0_3", any(feature = "std", feature = "alloc")))]
+  #[test]
+  fn packvec_0_3_vec_mut_copying_splits_avoid_spare_capacity() {
+    use packvec_0_3::{typenum::U0, BytesMut, VecMut};
+    use std::vec;
+
+    let mut buf = BytesMut::with_capacity(1024);
+    buf.extend_from_slice(&[0xAAu8; 100]);
+    let short_tail = packvec_0_3_impl::split_off_copying(&mut buf, 90);
+    assert_eq!(short_tail.as_slice(), &[0xAAu8; 10]);
+    assert_eq!(short_tail.capacity(), BytesMut::INLINE_CAPACITY);
+    assert_eq!(buf.len(), 90);
+
+    let long_tail = packvec_0_3_impl::split_off_copying(&mut buf, 10);
+    assert_eq!(long_tail.as_slice(), &[0xAAu8; 80]);
+    assert_eq!(buf.as_slice(), &[0xAAu8; 10]);
+    assert_eq!(buf.capacity(), BytesMut::INLINE_CAPACITY);
+
+    let mut buf2 = long_tail;
+    let long_head = packvec_0_3_impl::split_to_copying(&mut buf2, 70);
+    assert_eq!(long_head.as_slice(), &[0xAAu8; 70]);
+    assert_eq!(buf2.as_slice(), &[0xAAu8; 10]);
+    assert_eq!(buf2.capacity(), BytesMut::INLINE_CAPACITY);
+
+    let expected: std::vec::Vec<u8> = (0..256).map(|i| (i & 0xFF) as u8).collect();
+    let mut current = VecMut::<u8, U0>::with_capacity(256);
+    current.extend_from_slice(&expected);
+    let mut pieces = vec![];
+    for _ in 0..255 {
+      let next = packvec_0_3_impl::split_off_copying(&mut current, 1);
       assert_eq!(current.capacity(), 1);
       pieces.push(current);
       current = next;
